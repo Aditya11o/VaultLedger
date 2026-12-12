@@ -1,0 +1,377 @@
+package com.example.data
+
+import java.math.BigDecimal
+import java.math.RoundingMode
+import kotlin.math.abs
+
+/**
+ * Pure, deterministic financial analytics and budget alert calculation engine.
+ * Guarantees exact BigDecimal projections without premature integer truncation
+ * and reconciles deleted-category expenses under an Uncategorized fallback bucket.
+ */
+object FinancialAnalyticsEngine {
+
+    fun computeMonthlyAnalytics(
+        monthKey: String,
+        expenses: List<ExpenseItem>,
+        categories: List<SpendingCategory>,
+        currentMonthKey: String = LedgerFormatting.currentMonthKey(),
+        currentDayOfMonth: Int = LedgerFormatting.dayOfMonth(System.currentTimeMillis())
+    ): MonthlyAnalyticsSummary {
+        val prevMonthKey = LedgerFormatting.shiftMonthKey(monthKey, -1)
+        val monthExpenses = expenses.filter { it.monthKey == monthKey && !it.decryptionError }
+        val prevMonthExpenses = expenses.filter { it.monthKey == prevMonthKey && !it.decryptionError }
+
+        val totalSpent = monthExpenses.sumOf { it.amountCents }
+        val prevSpent = prevMonthExpenses.sumOf { it.amountCents }
+        val momDelta = if (prevSpent > 0L) {
+            BigDecimal.valueOf(totalSpent - prevSpent)
+                .multiply(BigDecimal.valueOf(100L))
+                .divide(BigDecimal.valueOf(prevSpent), 4, RoundingMode.HALF_UP)
+                .toDouble()
+        } else {
+            null
+        }
+
+        val daysInMonth = LedgerFormatting.daysInMonth(monthKey).coerceAtLeast(1)
+        val elapsedDays = if (monthKey == currentMonthKey) {
+            currentDayOfMonth.coerceIn(1, daysInMonth)
+        } else {
+            daysInMonth
+        }
+
+        // Exact BigDecimal math prevents premature integer truncation before scaling to month length
+        val dailyAvg = BigDecimal.valueOf(totalSpent)
+            .divide(BigDecimal.valueOf(elapsedDays.toLong()), 0, RoundingMode.HALF_UP)
+            .longValueExact()
+
+        val projected = BigDecimal.valueOf(totalSpent)
+            .multiply(BigDecimal.valueOf(daysInMonth.toLong()))
+            .divide(BigDecimal.valueOf(elapsedDays.toLong()), 0, RoundingMode.HALF_UP)
+            .longValueExact()
+
+        val knownCategoryIds = categories.map { it.id }.toSet()
+        val byCategory = monthExpenses.groupBy { it.categoryId }
+
+        val knownBreakdown = categories.map { category ->
+            val items = byCategory[category.id].orEmpty()
+            val catSpent = items.sumOf { it.amountCents }
+            val share = if (totalSpent > 0L) catSpent.toFloat() / totalSpent.toFloat() else 0f
+            val util = if (category.monthlyBudgetCents > 0L) {
+                catSpent.toFloat() / category.monthlyBudgetCents.toFloat()
+            } else 0f
+            CategoryAnalytics(
+                category = category,
+                spentCents = catSpent,
+                transactionCount = items.size,
+                shareFraction = share,
+                budgetUtilization = util
+            )
+        }
+
+        // Reconcile orphaned expenses (e.g., from deleted custom categories) into Uncategorized
+        val uncategorizedItems = monthExpenses.filter { it.categoryId !in knownCategoryIds }
+        val fullBreakdown = if (uncategorizedItems.isNotEmpty()) {
+            val uncatSpent = uncategorizedItems.sumOf { it.amountCents }
+            val share = if (totalSpent > 0L) uncatSpent.toFloat() / totalSpent.toFloat() else 0f
+            knownBreakdown + CategoryAnalytics(
+                category = SpendingCategory(
+                    id = DefaultCategories.UNCATEGORIZED_ID,
+                    name = "Uncategorized",
+                    iconKey = "category",
+                    colorHex = "#94A3B8",
+                    monthlyBudgetCents = 0L,
+                    customCategory = false
+                ),
+                spentCents = uncatSpent,
+                transactionCount = uncategorizedItems.size,
+                shareFraction = share,
+                budgetUtilization = 0f
+            )
+        } else {
+            knownBreakdown
+        }.sortedByDescending { it.spentCents }
+
+        val dailyTotals = monthExpenses
+            .groupBy { LedgerFormatting.dayOfMonth(it.occurredAtMs) }
+            .mapValues { (_, list) -> list.sumOf { it.amountCents } }
+
+        val dailySeries = (1..daysInMonth).map { day ->
+            DailySpendPoint(dayOfMonth = day, amountCents = dailyTotals[day] ?: 0L)
+        }
+
+        return MonthlyAnalyticsSummary(
+            monthKey = monthKey,
+            totalSpentCents = totalSpent,
+            previousMonthSpentCents = prevSpent,
+            momDeltaPct = momDelta,
+            transactionCount = monthExpenses.size,
+            dailyAverageCents = dailyAvg,
+            projectedMonthCents = projected,
+            categoryBreakdown = fullBreakdown,
+            dailySeries = dailySeries
+        )
+    }
+
+    fun computeBudgetAlerts(
+        currentMonthKey: String,
+        expenses: List<ExpenseItem>,
+        categories: List<SpendingCategory>,
+        globalBudgetCents: Long,
+        thresholdPct: Int,
+        currencyCode: String
+    ): List<BudgetAlert> {
+        val currentMonthExpenses = expenses.filter { it.monthKey == currentMonthKey && !it.decryptionError }
+        val currentTotal = currentMonthExpenses.sumOf { it.amountCents }
+        val alerts = mutableListOf<BudgetAlert>()
+
+        if (globalBudgetCents > 0L) {
+            val pct = percentUsed(currentTotal, globalBudgetCents)
+            if (pct >= 100) {
+                alerts.add(
+                    BudgetAlert(
+                        id = "global_exceeded_${currentMonthKey}_$pct",
+                        title = "Monthly Budget Exceeded ($pct%)",
+                        message = "Spent ${LedgerFormatting.formatCents(currentTotal, currencyCode)} of your ${LedgerFormatting.formatCents(globalBudgetCents, currencyCode)} monthly limit.",
+                        severity = BudgetAlertSeverity.EXCEEDED,
+                        percentUsed = pct
+                    )
+                )
+            } else if (pct >= thresholdPct) {
+                alerts.add(
+                    BudgetAlert(
+                        id = "global_warning_${currentMonthKey}_$pct",
+                        title = "Approaching Monthly Budget ($pct%)",
+                        message = "${LedgerFormatting.formatCents(globalBudgetCents - currentTotal, currencyCode)} remaining before hitting your cap.",
+                        severity = BudgetAlertSeverity.WARNING,
+                        percentUsed = pct
+                    )
+                )
+            }
+        }
+
+        val currentByCat = currentMonthExpenses.groupBy { it.categoryId }
+        categories.forEach { cat ->
+            if (cat.monthlyBudgetCents > 0L) {
+                val catTotal = currentByCat[cat.id].orEmpty().sumOf { it.amountCents }
+                val pct = percentUsed(catTotal, cat.monthlyBudgetCents)
+                if (pct >= 100) {
+                    alerts.add(
+                        BudgetAlert(
+                            id = "cat_exceeded_${cat.id}_${currentMonthKey}_$pct",
+                            title = "${cat.name} Over Budget ($pct%)",
+                            message = "Spent ${LedgerFormatting.formatCents(catTotal, currencyCode)} vs ${LedgerFormatting.formatCents(cat.monthlyBudgetCents, currencyCode)} limit.",
+                            severity = BudgetAlertSeverity.EXCEEDED,
+                            percentUsed = pct,
+                            categoryId = cat.id
+                        )
+                    )
+                } else if (pct >= thresholdPct) {
+                    alerts.add(
+                        BudgetAlert(
+                            id = "cat_warn_${cat.id}_${currentMonthKey}_$pct",
+                            title = "${cat.name} At $pct% of Cap",
+                            message = "${LedgerFormatting.formatCents(cat.monthlyBudgetCents - catTotal, currencyCode)} left in ${cat.name} this month.",
+                            severity = BudgetAlertSeverity.WARNING,
+                            percentUsed = pct,
+                            categoryId = cat.id
+                        )
+                    )
+                }
+            }
+        }
+
+        return alerts.sortedByDescending { it.severity == BudgetAlertSeverity.EXCEEDED }
+    }
+
+    fun percentUsed(spentMinorUnits: Long, budgetMinorUnits: Long): Int {
+        if (budgetMinorUnits <= 0L) return 0
+        return BigDecimal.valueOf(spentMinorUnits)
+            .multiply(BigDecimal.valueOf(100L))
+            .divide(BigDecimal.valueOf(budgetMinorUnits), 0, RoundingMode.HALF_UP)
+            .toInt()
+    }
+}
+
+/**
+ * Directional view of a [SharedLendingLedger] computed relative to the signed-in viewer.
+ */
+data class ViewerLedgerPerspective(
+    val viewerNetBalanceCents: Long,
+    val viewerLendCount: Int,
+    val viewerBorrowCount: Int,
+    val settledCount: Int,
+    val counterpartyName: String,
+    val directionLabel: String,
+    val detailDirectionLabel: String
+)
+
+/**
+ * Deterministic lending balance reconciliation engine supporting both owner and invited
+ * collaborator perspectives while preserving backward compatibility with canonical
+ * owner-relative fields stored on [SharedLendingLedger].
+ */
+object LendingBalanceEngine {
+
+    /**
+     * Applies a lending activity (`lend`, `borrow`, or `settlement`) by [actorUid] to [ledger],
+     * normalizing into the canonical owner-relative fields stored in Firestore.
+     */
+    fun applyActivity(
+        ledger: SharedLendingLedger,
+        actorUid: String,
+        entryType: String,
+        amountCents: Long,
+        nowMs: Long
+    ): SharedLendingLedger {
+        require(!ledger.isArchived) { "Archived dashboards are read-only." }
+        require(amountCents > 0L) { "Amount must be greater than zero." }
+        require(entryType in setOf("lend", "borrow", "settlement")) { "Unsupported entry type: $entryType" }
+
+        val actorIsOwner = actorUid == ledger.ownerUid
+        // Canonical owner-relative direction:
+        // - Owner lends OR Friend borrows => owner is owed more (+amount)
+        // - Owner borrows OR Friend lends => owner owes more (-amount)
+        val canonicalType = when (entryType) {
+            "lend" -> if (actorIsOwner) "lend" else "borrow"
+            "borrow" -> if (actorIsOwner) "borrow" else "lend"
+            else -> "settlement"
+        }
+
+        val newLendCount = if (canonicalType == "lend") ledger.lendCount + 1 else ledger.lendCount
+        val newBorrowCount = if (canonicalType == "borrow") ledger.borrowCount + 1 else ledger.borrowCount
+        val newSettledCount = if (canonicalType == "settlement") ledger.settledCount + 1 else ledger.settledCount
+
+        val newTotalLent = if (canonicalType == "lend") ledger.totalLentCents + amountCents else ledger.totalLentCents
+        val newTotalBorrowed = if (canonicalType == "borrow") ledger.totalBorrowedCents + amountCents else ledger.totalBorrowedCents
+
+        val newNetBalance = when (canonicalType) {
+            "lend" -> ledger.netBalanceCents + amountCents
+            "borrow" -> ledger.netBalanceCents - amountCents
+            "settlement" -> when {
+                ledger.netBalanceCents > 0L -> (ledger.netBalanceCents - amountCents).coerceAtLeast(0L)
+                ledger.netBalanceCents < 0L -> (ledger.netBalanceCents + amountCents).coerceAtMost(0L)
+                else -> 0L
+            }
+            else -> ledger.netBalanceCents
+        }
+
+        val safeNow = maxOf(nowMs, ledger.updatedAtMs)
+        val nextReminder = if (newNetBalance == 0L) {
+            0L
+        } else {
+            safeNow + ledger.reminderIntervalDays * 86_400_000L
+        }
+
+        return ledger.copy(
+            lendCount = newLendCount,
+            borrowCount = newBorrowCount,
+            settledCount = newSettledCount,
+            totalLentCents = newTotalLent,
+            totalBorrowedCents = newTotalBorrowed,
+            netBalanceCents = newNetBalance,
+            nextReminderAtMs = nextReminder,
+            updatedAtMs = safeNow
+        )
+    }
+
+    /**
+     * Replays an ordered list of [LendingEntry] records from zero to verify canonical ledger balances.
+     */
+    fun reconcileFromEntries(
+        baseLedger: SharedLendingLedger,
+        entriesAscending: List<LendingEntry>
+    ): SharedLendingLedger {
+        var current = baseLedger.copy(
+            lendCount = 0,
+            borrowCount = 0,
+            settledCount = 0,
+            totalLentCents = 0L,
+            totalBorrowedCents = 0L,
+            netBalanceCents = 0L,
+            status = "active"
+        )
+        entriesAscending.sortedBy { it.occurredAtMs }.forEach { entry ->
+            current = applyActivity(
+                ledger = current,
+                actorUid = entry.createdByUid,
+                entryType = entry.entryType,
+                amountCents = entry.amountCents,
+                nowMs = entry.occurredAtMs
+            )
+        }
+        return current
+    }
+
+    /**
+     * Computes directional net balance, lend/borrow counts, and counterparty labels
+     * from [viewerUid]'s point of view.
+     */
+    fun viewerPerspective(
+        ledger: SharedLendingLedger,
+        viewerUid: String
+    ): ViewerLedgerPerspective {
+        val viewerIsOwner = viewerUid.isBlank() || viewerUid == ledger.ownerUid
+        val viewerNet = if (viewerIsOwner) ledger.netBalanceCents else -ledger.netBalanceCents
+        val viewerLend = if (viewerIsOwner) ledger.lendCount else ledger.borrowCount
+        val viewerBorrow = if (viewerIsOwner) ledger.borrowCount else ledger.lendCount
+
+        val counterparty = if (viewerIsOwner) {
+            val joinedFriendName = ledger.memberNames.entries
+                .firstOrNull { it.key != ledger.ownerUid && it.value.isNotBlank() }
+                ?.value
+            joinedFriendName ?: ledger.friendName.ifBlank { "Friend" }
+        } else {
+            ledger.memberNames[ledger.ownerUid]?.takeIf { it.isNotBlank() } ?: "Vault Owner"
+        }
+
+        val directionLabel = when {
+            viewerNet > 0L -> "$counterparty owes you"
+            viewerNet < 0L -> "You owe $counterparty"
+            else -> "All settled up"
+        }
+
+        val detailDirectionLabel = when {
+            viewerNet > 0L -> "$counterparty owes you"
+            viewerNet < 0L -> "You owe $counterparty"
+            else -> "Reconciled · ${LedgerFormatting.formatCents(0L, ledger.currencyCode)} Balance"
+        }
+
+        return ViewerLedgerPerspective(
+            viewerNetBalanceCents = viewerNet,
+            viewerLendCount = viewerLend,
+            viewerBorrowCount = viewerBorrow,
+            settledCount = ledger.settledCount,
+            counterpartyName = counterparty,
+            directionLabel = directionLabel,
+            detailDirectionLabel = detailDirectionLabel
+        )
+    }
+
+    /**
+     * Formats an entry's badge and actor attribution string using [LendingEntry.createdByUid].
+     */
+    fun entryActorLabel(entry: LendingEntry, viewerUid: String): String {
+        val isViewer = entry.createdByUid.isNotBlank() && entry.createdByUid == viewerUid
+        val actor = if (isViewer) "You" else entry.createdByName.ifBlank { "Member" }
+        return when (entry.entryType) {
+            "lend" -> "$actor lent"
+            "borrow" -> "$actor borrowed"
+            else -> "$actor settled"
+        }
+    }
+
+    fun formatSettlementReminderMessage(
+        ledger: SharedLendingLedger,
+        viewerUid: String
+    ): String {
+        val perspective = viewerPerspective(ledger, viewerUid)
+        val formattedAbs = LedgerFormatting.formatCents(abs(perspective.viewerNetBalanceCents), ledger.currencyCode)
+        val direction = if (perspective.viewerNetBalanceCents > 0L) {
+            "${perspective.counterpartyName} owes you $formattedAbs"
+        } else {
+            "You owe ${perspective.counterpartyName} $formattedAbs"
+        }
+        return "$direction (${perspective.viewerLendCount}x lent · ${perspective.viewerBorrowCount}x borrowed). Open Friends tab to reconcile."
+    }
+}

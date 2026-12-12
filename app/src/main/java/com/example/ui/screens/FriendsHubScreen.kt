@@ -1,0 +1,1145 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MarkEmailUnread
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.SharedLendingLedger
+import com.example.friends.FriendInviteStatus
+import com.example.friends.FriendRecord
+import com.example.friends.FriendRequest
+import com.example.friends.FriendsHubSection
+import com.example.friends.PhoneNumberNormalizer
+import com.example.friends.PublicUserProfile
+import com.example.friends.RelationshipStatus
+import com.example.ui.DiscoverySearchMode
+import com.example.ui.FriendsUiState
+import com.example.ui.VaultUiState
+import com.example.ui.components.ResponsiveButtonPair
+import com.example.ui.components.SecurityPill
+import com.example.ui.components.VaultCard
+import com.example.ui.components.VaultOutlinedButton
+import com.example.ui.components.VaultPrimaryButton
+import com.example.ui.components.VaultSectionHeader
+import com.example.ui.components.VaultSpacing
+
+/**
+ * Upgraded Friends & Contacts Hub (Phase F2) preserving 100% of existing Lending functionality
+ * while introducing registered user discovery, deterministic friend requests, E2EE manual contacts,
+ * opaque SMS invitations, and discovery/phone verification controls.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FriendsHubScreen(
+    friendsState: FriendsUiState,
+    vaultState: VaultUiState,
+    onSelectSection: (FriendsHubSection) -> Unit,
+    onSetSearchMode: (DiscoverySearchMode) -> Unit,
+    onSetDialCode: (String) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onClearSearch: () -> Unit,
+    onSubmitMobileSearch: () -> Unit,
+    onSendFriendRequest: (PublicUserProfile) -> Unit,
+    onAcceptFriendRequest: (FriendRequest) -> Unit,
+    onRejectFriendRequest: (FriendRequest) -> Unit,
+    onCancelFriendRequest: (FriendRequest) -> Unit,
+    onRemoveFriend: (FriendRecord) -> Unit,
+    onAddManualContact: (name: String, rawPhone: String, dialCode: String, note: String) -> Unit,
+    onEditManualContact: (contactId: String, name: String, rawPhone: String, dialCode: String, note: String) -> Unit,
+    onDeleteManualContact: (FriendRecord) -> Unit,
+    onInviteContactViaSms: (FriendRecord) -> Unit,
+    onRedeemInviteLink: (String) -> Unit,
+    onLinkManualContact: (FriendRecord, PublicUserProfile) -> Unit,
+    onSaveDiscoverySettings: (discoverable: Boolean, phoneDiscoverable: Boolean) -> Unit,
+    onStartPhoneVerification: (rawPhone: String, dialCode: String) -> Unit,
+    onSubmitPhoneOtp: (code: String) -> Unit,
+    onResetPhoneVerification: () -> Unit,
+    // Existing Lending callbacks preserved intact
+    onSelectLedger: (String?) -> Unit,
+    onCreateLedger: (title: String, friendName: String, reminderDays: Int) -> Unit,
+    onJoinLedger: (inviteCode: String) -> Unit,
+    onRecordActivity: (ledger: SharedLendingLedger, entryType: String, amountCents: Long, note: String) -> Unit,
+    onRequestSettle: (ledger: SharedLendingLedger, amountCents: Long, note: String) -> Unit,
+    onUpdateReminderCadence: (ledger: SharedLendingLedger, days: Int) -> Unit,
+    onArchiveLedger: (SharedLendingLedger) -> Unit,
+    onShareText: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // If a shared lending ledger detail is actively open, delegate immediately to preserve existing UX
+    if (vaultState.selectedLedgerId != null) {
+        FriendsLendingScreen(
+            state = vaultState,
+            onSelectLedger = onSelectLedger,
+            onCreateLedger = onCreateLedger,
+            onJoinLedger = onJoinLedger,
+            onRecordActivity = onRecordActivity,
+            onRequestSettle = onRequestSettle,
+            onUpdateReminderCadence = onUpdateReminderCadence,
+            onArchiveLedger = onArchiveLedger,
+            onShareText = onShareText,
+            modifier = modifier
+        )
+        return
+    }
+
+    var showDiscoveryDialog by remember { mutableStateOf(false) }
+    var showAddContactDialog by remember { mutableStateOf(false) }
+    var editingContact by remember { mutableStateOf<FriendRecord?>(null) }
+    var linkingContact by remember { mutableStateOf<FriendRecord?>(null) }
+    var showRedeemInviteDialog by remember { mutableStateOf(false) }
+    var inspectedProfile by remember { mutableStateOf<PublicUserProfile?>(null) }
+    var pendingRemoveFriend by remember { mutableStateOf<FriendRecord?>(null) }
+    var pendingDeleteContact by remember { mutableStateOf<FriendRecord?>(null) }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        // Section Selector Bar (Friends | Requests | Contacts | Lending)
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = VaultSpacing.ScreenHorizontal, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(
+                selected = friendsState.selectedSection == FriendsHubSection.FRIENDS,
+                onClick = { onSelectSection(FriendsHubSection.FRIENDS) },
+                leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Friends (${friendsState.registeredFriends.size})", maxLines = 1, softWrap = false) },
+                modifier = Modifier.testTag("friends_subtab_friends")
+            )
+            FilterChip(
+                selected = friendsState.selectedSection == FriendsHubSection.REQUESTS,
+                onClick = { onSelectSection(FriendsHubSection.REQUESTS) },
+                leadingIcon = { Icon(Icons.Filled.MarkEmailUnread, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = {
+                    val badge = friendsState.incomingPendingCount
+                    Text(
+                        text = if (badge > 0) "Requests ($badge)" else "Requests",
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                },
+                modifier = Modifier.testTag("friends_subtab_requests")
+            )
+            FilterChip(
+                selected = friendsState.selectedSection == FriendsHubSection.CONTACTS,
+                onClick = { onSelectSection(FriendsHubSection.CONTACTS) },
+                leadingIcon = { Icon(Icons.Filled.Contacts, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Contacts (${friendsState.manualContacts.size})", maxLines = 1, softWrap = false) },
+                modifier = Modifier.testTag("friends_subtab_contacts")
+            )
+            FilterChip(
+                selected = friendsState.selectedSection == FriendsHubSection.LENDING,
+                onClick = { onSelectSection(FriendsHubSection.LENDING) },
+                leadingIcon = { Icon(Icons.Filled.AccountBalance, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text("Lending (${vaultState.sharedLedgers.size})", maxLines = 1, softWrap = false) },
+                modifier = Modifier.testTag("friends_subtab_lending")
+            )
+        }
+
+        if (friendsState.selectedSection == FriendsHubSection.LENDING) {
+            FriendsLendingScreen(
+                state = vaultState,
+                onSelectLedger = onSelectLedger,
+                onCreateLedger = onCreateLedger,
+                onJoinLedger = onJoinLedger,
+                onRecordActivity = onRecordActivity,
+                onRequestSettle = onRequestSettle,
+                onUpdateReminderCadence = onUpdateReminderCadence,
+                onArchiveLedger = onArchiveLedger,
+                onShareText = onShareText,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    start = VaultSpacing.ScreenHorizontal,
+                    end = VaultSpacing.ScreenHorizontal,
+                    top = 6.dp,
+                    bottom = VaultSpacing.BottomClearance
+                ),
+                verticalArrangement = Arrangement.spacedBy(VaultSpacing.SectionGap)
+            ) {
+                // Quick Privacy & Invite Action Header Card
+                item(key = "identity_banner") {
+                    IdentityPrivacyHeaderCard(
+                        friendsState = friendsState,
+                        onOpenPrivacy = { showDiscoveryDialog = true },
+                        onOpenRedeemInvite = { showRedeemInviteDialog = true }
+                    )
+                }
+
+                when (friendsState.selectedSection) {
+                    FriendsHubSection.FRIENDS -> {
+                        item(key = "discovery_search_card") {
+                            RegisteredUserDiscoveryCard(
+                                state = friendsState,
+                                onSetSearchMode = onSetSearchMode,
+                                onSetDialCode = onSetDialCode,
+                                onQueryChange = onSearchQueryChange,
+                                onClearSearch = onClearSearch,
+                                onSubmitMobileSearch = onSubmitMobileSearch,
+                                onInspectProfile = { inspectedProfile = it },
+                                onSendRequest = onSendFriendRequest
+                            )
+                        }
+
+                        item(key = "connected_friends_header") {
+                            VaultSectionHeader(
+                                title = "Connected Friends",
+                                trailing = {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = {
+                                            onSelectSection(FriendsHubSection.CONTACTS)
+                                            showAddContactDialog = true
+                                        }
+                                    ) {
+                                        Text("Add Contact")
+                                    }
+                                }
+                            )
+                        }
+
+                        if (friendsState.registeredFriends.isEmpty()) {
+                            item(key = "empty_registered_friends") {
+                                EmptyFriendsPlaceholderCard(
+                                    title = "No registered friends yet",
+                                    subtitle = "Search by name or verified mobile number above, or invite someone from your private Contacts tab."
+                                )
+                            }
+                        } else {
+                            items(
+                                items = friendsState.registeredFriends,
+                                key = { it.friendId }
+                            ) { friend ->
+                                RegisteredFriendRowCard(
+                                    friend = friend,
+                                    onInspect = {
+                                        friend.linkedUid?.let { linkedUid ->
+                                            inspectedProfile = PublicUserProfile(
+                                                uid = linkedUid,
+                                                displayName = friend.displayName,
+                                                discoverabilityEnabled = true
+                                            )
+                                        }
+                                    },
+                                    onRemoveClick = { pendingRemoveFriend = friend }
+                                )
+                            }
+                        }
+                    }
+
+                    FriendsHubSection.REQUESTS -> {
+                        item(key = "incoming_requests_header") {
+                            VaultSectionHeader(
+                                title = "Incoming Requests (${friendsState.incomingPendingRequests.size})"
+                            )
+                        }
+
+                        if (friendsState.incomingPendingRequests.isEmpty()) {
+                            item(key = "empty_incoming_requests") {
+                                EmptyFriendsPlaceholderCard(
+                                    title = "No incoming friend requests",
+                                    subtitle = "Enable opt-in name discovery or share an invite link so friends can connect with you."
+                                )
+                            }
+                        } else {
+                            items(
+                                items = friendsState.incomingPendingRequests,
+                                key = { "in_${it.requestId}" }
+                            ) { req ->
+                                IncomingRequestCard(
+                                    request = req,
+                                    isMutating = friendsState.isMutating,
+                                    onAccept = { onAcceptFriendRequest(req) },
+                                    onReject = { onRejectFriendRequest(req) }
+                                )
+                            }
+                        }
+
+                        item(key = "outgoing_requests_header") {
+                            VaultSectionHeader(
+                                title = "Sent Requests (${friendsState.outgoingPendingRequests.size})"
+                            )
+                        }
+
+                        if (friendsState.outgoingPendingRequests.isEmpty()) {
+                            item(key = "empty_outgoing_requests") {
+                                EmptyFriendsPlaceholderCard(
+                                    title = "No pending outgoing requests",
+                                    subtitle = "Requests you send to registered users appear here until accepted or declined."
+                                )
+                            }
+                        } else {
+                            items(
+                                items = friendsState.outgoingPendingRequests,
+                                key = { "out_${it.requestId}" }
+                            ) { req ->
+                                OutgoingRequestCard(
+                                    request = req,
+                                    isMutating = friendsState.isMutating,
+                                    onCancel = { onCancelFriendRequest(req) }
+                                )
+                            }
+                        }
+                    }
+
+                    FriendsHubSection.CONTACTS -> {
+                        item(key = "contacts_actions_row") {
+                            ResponsiveButtonPair(
+                                first = { mod ->
+                                    VaultPrimaryButton(
+                                        text = "Add Contact",
+                                        icon = Icons.Filled.Add,
+                                        onClick = { showAddContactDialog = true },
+                                        modifier = mod.testTag("add_manual_contact_button")
+                                    )
+                                },
+                                second = { mod ->
+                                    VaultOutlinedButton(
+                                        text = "Redeem Invite",
+                                        icon = Icons.Filled.Link,
+                                        onClick = { showRedeemInviteDialog = true },
+                                        modifier = mod.testTag("contacts_redeem_invite_button")
+                                    )
+                                }
+                            )
+                        }
+
+                        item(key = "contacts_section_header") {
+                            VaultSectionHeader(title = "Private Contacts (E2EE)")
+                        }
+
+                        if (friendsState.manualContacts.isEmpty()) {
+                            item(key = "empty_manual_contacts") {
+                                EmptyFriendsPlaceholderCard(
+                                    title = "No private contacts saved yet",
+                                    subtitle = "Save non-registered contacts with AES-256-GCM encrypted phone numbers & notes, and invite them via SMS anytime."
+                                )
+                            }
+                        } else {
+                            items(
+                                items = friendsState.manualContacts,
+                                key = { it.friendId }
+                            ) { contact ->
+                                ManualContactCard(
+                                    contact = contact,
+                                    isMutating = friendsState.isMutating,
+                                    onEdit = { editingContact = contact },
+                                    onDelete = { pendingDeleteContact = contact },
+                                    onInviteSms = { onInviteContactViaSms(contact) },
+                                    onLinkAccount = { linkingContact = contact }
+                                )
+                            }
+                        }
+                    }
+
+                    FriendsHubSection.LENDING -> Unit
+                }
+            }
+        }
+    }
+
+    if (showDiscoveryDialog) {
+        DiscoveryPrivacySettingsDialog(
+            myDirectoryProfile = friendsState.myDirectoryProfile,
+            linkedVerifiedPhoneE164 = friendsState.linkedVerifiedPhoneE164,
+            phoneVerification = friendsState.phoneVerification,
+            isMutating = friendsState.isMutating,
+            onDismiss = { showDiscoveryDialog = false },
+            onSaveDiscoverySettings = onSaveDiscoverySettings,
+            onStartPhoneVerification = onStartPhoneVerification,
+            onSubmitOtpCode = onSubmitPhoneOtp,
+            onResetPhoneVerification = onResetPhoneVerification
+        )
+    }
+
+    if (showAddContactDialog || editingContact != null) {
+        ManualContactEditorDialog(
+            initial = editingContact,
+            defaultDialCode = friendsState.selectedDialCode,
+            isSubmitting = friendsState.isMutating,
+            onDismiss = {
+                showAddContactDialog = false
+                editingContact = null
+            },
+            onSave = { name, rawPhone, dialCode, note ->
+                val editing = editingContact
+                if (editing == null) {
+                    onAddManualContact(name, rawPhone, dialCode, note)
+                } else {
+                    onEditManualContact(editing.friendId, name, rawPhone, dialCode, note)
+                }
+                showAddContactDialog = false
+                editingContact = null
+            }
+        )
+    }
+
+    if (showRedeemInviteDialog) {
+        RedeemInviteLinkDialog(
+            isMutating = friendsState.isMutating,
+            onDismiss = { showRedeemInviteDialog = false },
+            onRedeem = { linkOrCode ->
+                showRedeemInviteDialog = false
+                onRedeemInviteLink(linkOrCode)
+            }
+        )
+    }
+
+    linkingContact?.let { contact ->
+        LinkContactToFriendDialog(
+            contact = contact,
+            registeredFriends = friendsState.registeredFriends,
+            isMutating = friendsState.isMutating,
+            onDismiss = { linkingContact = null },
+            onConfirmLink = { targetProfile ->
+                linkingContact = null
+                onLinkManualContact(contact, targetProfile)
+            }
+        )
+    }
+
+    inspectedProfile?.let { profile ->
+        val rel = friendsState.relationshipWith(profile.uid)
+        val matchingReq = friendsState.friendRequests.firstOrNull {
+            it.status == com.example.friends.FriendRequestStatus.PENDING &&
+                ((it.fromUid == friendsState.uid && it.toUid == profile.uid) ||
+                    (it.fromUid == profile.uid && it.toUid == friendsState.uid))
+        }
+        PublicProfileDetailDialog(
+            profile = profile,
+            relationship = rel,
+            matchingRequest = matchingReq,
+            isMutating = friendsState.isMutating,
+            onDismiss = { inspectedProfile = null },
+            onSendRequest = {
+                inspectedProfile = null
+                onSendFriendRequest(profile)
+            },
+            onAcceptRequest = { req ->
+                inspectedProfile = null
+                onAcceptFriendRequest(req)
+            },
+            onRejectRequest = { req ->
+                inspectedProfile = null
+                onRejectFriendRequest(req)
+            },
+            onCancelRequest = { req ->
+                inspectedProfile = null
+                onCancelFriendRequest(req)
+            },
+            onRemoveFriend = {
+                val friendRecord = friendsState.registeredFriends.firstOrNull { it.linkedUid == profile.uid }
+                inspectedProfile = null
+                if (friendRecord != null) pendingRemoveFriend = friendRecord
+            }
+        )
+    }
+
+    pendingRemoveFriend?.let { friend ->
+        ConfirmDestructiveFriendActionDialog(
+            title = "Remove Friend?",
+            message = "Remove ${friend.displayName} from your registered friends list? Existing shared lending history will not be deleted.",
+            confirmLabel = "Remove",
+            onDismiss = { pendingRemoveFriend = null },
+            onConfirm = {
+                pendingRemoveFriend = null
+                onRemoveFriend(friend)
+            }
+        )
+    }
+
+    pendingDeleteContact?.let { contact ->
+        ConfirmDestructiveFriendActionDialog(
+            title = "Delete Private Contact?",
+            message = "Delete \"${contact.displayName}\" and revoke any active invitation link?",
+            confirmLabel = "Delete",
+            onDismiss = { pendingDeleteContact = null },
+            onConfirm = {
+                pendingDeleteContact = null
+                onDeleteManualContact(contact)
+            }
+        )
+    }
+}
+
+@Composable
+private fun IdentityPrivacyHeaderCard(
+    friendsState: FriendsUiState,
+    onOpenPrivacy: () -> Unit,
+    onOpenRedeemInvite: () -> Unit
+) {
+    val isDiscoverable = friendsState.myDirectoryProfile?.discoverabilityEnabled == true
+    val isPhoneVerified = !friendsState.linkedVerifiedPhoneE164.isNullOrBlank() ||
+        (friendsState.myDirectoryProfile?.phoneVerified == true)
+
+    VaultCard {
+        Column(
+            modifier = Modifier.padding(VaultSpacing.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Your Discovery Privacy",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isDiscoverable) {
+                            if (isPhoneVerified) "Discoverable • Mobile Verified" else "Discoverable by Name Only"
+                        } else {
+                            "Hidden from registered user search (Opt-In)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onOpenPrivacy,
+                    modifier = Modifier.testTag("open_discovery_privacy_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Tune,
+                        contentDescription = "Configure discovery privacy and mobile verification",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            ResponsiveButtonPair(
+                first = { mod ->
+                    VaultOutlinedButton(
+                        text = "Privacy & Phone",
+                        icon = Icons.Filled.PhoneAndroid,
+                        onClick = onOpenPrivacy,
+                        modifier = mod.testTag("friends_privacy_settings_cta")
+                    )
+                },
+                second = { mod ->
+                    VaultOutlinedButton(
+                        text = "Redeem Invite",
+                        icon = Icons.Filled.Link,
+                        onClick = onOpenRedeemInvite,
+                        modifier = mod.testTag("friends_redeem_invite_cta")
+                    )
+                }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RegisteredUserDiscoveryCard(
+    state: FriendsUiState,
+    onSetSearchMode: (DiscoverySearchMode) -> Unit,
+    onSetDialCode: (String) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onClearSearch: () -> Unit,
+    onSubmitMobileSearch: () -> Unit,
+    onInspectProfile: (PublicUserProfile) -> Unit,
+    onSendRequest: (PublicUserProfile) -> Unit
+) {
+    VaultCard {
+        Column(
+            modifier = Modifier.padding(VaultSpacing.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Find Registered VaultLedger Users",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FilterChip(
+                    selected = state.searchMode == DiscoverySearchMode.NAME,
+                    onClick = { onSetSearchMode(DiscoverySearchMode.NAME) },
+                    label = { Text("By Name", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("search_mode_name")
+                )
+                FilterChip(
+                    selected = state.searchMode == DiscoverySearchMode.MOBILE,
+                    onClick = { onSetSearchMode(DiscoverySearchMode.MOBILE) },
+                    label = { Text("By Verified Mobile", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("search_mode_mobile")
+                )
+            }
+
+            if (state.searchMode == DiscoverySearchMode.MOBILE) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    PhoneNumberNormalizer.supportedCountries.take(5).forEach { country ->
+                        FilterChip(
+                            selected = state.selectedDialCode == country.dialCode,
+                            onClick = { onSetDialCode(country.dialCode) },
+                            label = { Text("${country.isoCode} ${country.dialCode}", maxLines = 1) }
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onQueryChange,
+                label = {
+                    Text(
+                        if (state.searchMode == DiscoverySearchMode.NAME) {
+                            "Search by display name"
+                        } else {
+                            "Enter verified mobile number"
+                        }
+                    )
+                },
+                prefix = if (state.searchMode == DiscoverySearchMode.MOBILE) {
+                    { Text("${state.selectedDialCode} ") }
+                } else null,
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = onClearSearch,
+                            modifier = Modifier.testTag("clear_friend_search_button")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (state.searchMode == DiscoverySearchMode.MOBILE) {
+                        KeyboardType.Phone
+                    } else {
+                        KeyboardType.Text
+                    },
+                    imeAction = ImeAction.Search
+                ),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        if (state.searchMode == DiscoverySearchMode.MOBILE) {
+                            onSubmitMobileSearch()
+                        }
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("friend_discovery_search_input")
+            )
+
+            if (state.searchMode == DiscoverySearchMode.MOBILE) {
+                VaultPrimaryButton(
+                    text = if (state.isSearching) "Searching..." else "Search Verified Mobile",
+                    icon = Icons.Filled.Search,
+                    enabled = !state.isSearching && state.searchQuery.isNotBlank(),
+                    onClick = onSubmitMobileSearch,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("submit_mobile_search_button")
+                )
+            }
+
+            if (state.isSearching) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "Searching opt-in VaultLedger directory...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (!state.searchInfoNotice.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = state.searchInfoNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            if (!state.searchError.isNullOrBlank()) {
+                Text(
+                    text = state.searchError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            if (!state.isSearching &&
+                state.hasExecutedSearch &&
+                state.searchResults.isEmpty() &&
+                state.searchError.isNullOrBlank() &&
+                state.searchInfoNotice.isNullOrBlank()
+            ) {
+                Text(
+                    text = "No matching discoverable VaultLedger user found. You can add them as a private Contact and send an SMS invite.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            state.searchResults.forEach { profile ->
+                val rel = state.relationshipWith(profile.uid)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onInspectProfile(profile) }
+                        .testTag("search_result_${profile.uid}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = profile.displayName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (profile.phoneVerified) "Verified VaultLedger User" else "VaultLedger Member",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        when (rel) {
+                            RelationshipStatus.NONE -> {
+                                VaultPrimaryButton(
+                                    text = "Add",
+                                    icon = Icons.Filled.PersonAdd,
+                                    enabled = !state.isMutating,
+                                    onClick = { onSendRequest(profile) }
+                                )
+                            }
+
+                            RelationshipStatus.FRIEND -> {
+                                SecurityPill(
+                                    label = "Friends",
+                                    icon = Icons.Filled.Check,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            RelationshipStatus.OUTGOING_PENDING -> {
+                                SecurityPill(
+                                    label = "Pending",
+                                    icon = Icons.Filled.Info,
+                                    tint = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+
+                            RelationshipStatus.INCOMING_PENDING -> {
+                                SecurityPill(
+                                    label = "Review",
+                                    icon = Icons.Filled.MarkEmailUnread,
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+
+                            RelationshipStatus.SELF -> Unit
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RegisteredFriendRowCard(
+    friend: FriendRecord,
+    onInspect: () -> Unit,
+    onRemoveClick: () -> Unit
+) {
+    VaultCard(
+        modifier = Modifier
+            .clickable(onClick = onInspect)
+            .testTag("registered_friend_card_${friend.friendId}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(VaultSpacing.CardPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = "Registered friend",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = friend.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (!friend.legacyContactId.isNullOrBlank()) {
+                            "Registered Friend • Linked Contact History"
+                        } else {
+                            "Registered VaultLedger Friend"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            IconButton(
+                onClick = onRemoveClick,
+                modifier = Modifier.testTag("remove_friend_${friend.friendId}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PersonRemove,
+                    contentDescription = "Remove friend",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IncomingRequestCard(
+    request: FriendRequest,
+    isMutating: Boolean,
+    onAccept: () -> Unit,
+    onReject: () -> Unit
+) {
+    VaultCard(modifier = Modifier.testTag("incoming_request_${request.requestId}")) {
+        Column(
+            modifier = Modifier.padding(VaultSpacing.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = request.fromDisplayName,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Wants to connect with you on VaultLedger.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            ResponsiveButtonPair(
+                first = { mod ->
+                    VaultOutlinedButton(
+                        text = "Decline",
+                        enabled = !isMutating,
+                        onClick = onReject,
+                        modifier = mod.testTag("reject_request_${request.requestId}")
+                    )
+                },
+                second = { mod ->
+                    VaultPrimaryButton(
+                        text = "Accept",
+                        icon = Icons.Filled.Check,
+                        enabled = !isMutating,
+                        onClick = onAccept,
+                        modifier = mod.testTag("accept_request_${request.requestId}")
+                    )
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun OutgoingRequestCard(
+    request: FriendRequest,
+    isMutating: Boolean,
+    onCancel: () -> Unit
+) {
+    VaultCard(modifier = Modifier.testTag("outgoing_request_${request.requestId}")) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(VaultSpacing.CardPadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = request.toDisplayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Awaiting confirmation",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            VaultOutlinedButton(
+                text = "Cancel",
+                enabled = !isMutating,
+                onClick = onCancel,
+                modifier = Modifier.testTag("cancel_request_${request.requestId}")
+            )
+        }
+    }
+}
+
+@Composable
+private fun ManualContactCard(
+    contact: FriendRecord,
+    isMutating: Boolean,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onInviteSms: () -> Unit,
+    onLinkAccount: () -> Unit
+) {
+    VaultCard(modifier = Modifier.testTag("manual_contact_${contact.friendId}")) {
+        Column(
+            modifier = Modifier.padding(VaultSpacing.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = contact.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when {
+                            contact.decryptionError -> "Encrypted (Restore E2EE vault key to view)"
+                            contact.phoneE164.isNotBlank() -> PhoneNumberNormalizer.maskForDisplay(contact.phoneE164)
+                            else -> "Private Contact"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (contact.decryptionError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+
+                Row {
+                    IconButton(
+                        onClick = onEdit,
+                        enabled = !contact.decryptionError && !isMutating,
+                        modifier = Modifier.testTag("edit_contact_${contact.friendId}")
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Edit contact")
+                    }
+                    IconButton(
+                        onClick = onDelete,
+                        enabled = !isMutating,
+                        modifier = Modifier.testTag("delete_contact_${contact.friendId}")
+                    ) {
+                        Icon(
+                            Icons.Filled.Delete,
+                            contentDescription = "Delete contact",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+
+            if (!contact.decryptionError && contact.note.isNotBlank()) {
+                Text(
+                    text = contact.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            val statusLabel = when {
+                contact.isLinked -> "Linked to Registered Account"
+                contact.inviteStatus == FriendInviteStatus.INVITE_DRAFTED -> "SMS Invite Drafted • Not Registered Yet"
+                else -> "Non-Registered • AES-256-GCM Encrypted"
+            }
+            SecurityPill(
+                label = statusLabel,
+                icon = if (contact.isLinked) Icons.Filled.VerifiedUser else Icons.Filled.Lock,
+                tint = if (contact.isLinked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
+            )
+
+            if (!contact.isLinked) {
+                ResponsiveButtonPair(
+                    first = { mod ->
+                        VaultPrimaryButton(
+                            text = "Invite via SMS",
+                            icon = Icons.Filled.Sms,
+                            enabled = !contact.decryptionError && !isMutating,
+                            onClick = onInviteSms,
+                            modifier = mod.testTag("invite_sms_${contact.friendId}")
+                        )
+                    },
+                    second = { mod ->
+                        VaultOutlinedButton(
+                            text = "Link Account",
+                            icon = Icons.Filled.Link,
+                            enabled = !isMutating,
+                            onClick = onLinkAccount,
+                            modifier = mod.testTag("link_contact_${contact.friendId}")
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyFriendsPlaceholderCard(
+    title: String,
+    subtitle: String
+) {
+    VaultCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(VaultSpacing.CardPaddingHero),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+        }
+    }
+}

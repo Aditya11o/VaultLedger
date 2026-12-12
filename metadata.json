@@ -1,0 +1,6 @@
+{
+  "name": "VaultLedger",
+  "description": "Smart expense tracker with real-time budget alerts, AI receipt scanning, monthly analytics, shared friend lending dashboards, biometric & 2FA security, and end-to-end encrypted Firebase cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

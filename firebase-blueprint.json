@@ -1,0 +1,295 @@
+{
+  "databaseId": "ai-studio-android-pennywis-7224c73a-f6f7-4647-8b1a-cc3ae27e3d36",
+  "auth": {
+    "providers": ["google"]
+  },
+  "entities": {
+    "UserProfile": {
+      "description": "Owner-only user preferences, global monthly budget cap, alert threshold, and E2EE/2FA security metadata.",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "currencyCode": { "type": "string" },
+        "monthlyBudgetCents": { "type": "integer" },
+        "budgetAlertThresholdPct": { "type": "integer" },
+        "e2eeEnabled": { "type": "boolean" },
+        "e2eeKeyFingerprint": { "type": "string" },
+        "wrappedVaultKey": { "type": "string" },
+        "vaultKeySalt": { "type": "string" },
+        "biometricLockEnabled": { "type": "boolean" },
+        "twoFactorEnabled": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "currencyCode",
+        "monthlyBudgetCents",
+        "budgetAlertThresholdPct",
+        "e2eeEnabled",
+        "e2eeKeyFingerprint",
+        "biometricLockEnabled",
+        "twoFactorEnabled",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "SpendingCategory": {
+      "description": "User-defined or default spending category with icon, color accent, and monthly budget limit.",
+      "properties": {
+        "name": { "type": "string" },
+        "iconKey": { "type": "string" },
+        "colorHex": { "type": "string" },
+        "monthlyBudgetCents": { "type": "integer" },
+        "customCategory": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": [
+        "name",
+        "iconKey",
+        "colorHex",
+        "monthlyBudgetCents",
+        "customCategory",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "EncryptedExpense": {
+      "description": "End-to-end encrypted expense record. Sensitive merchant, amount, notes, payment method, and line items live inside AES-256-GCM encryptedPayload.",
+      "properties": {
+        "categoryId": { "type": "string" },
+        "monthKey": { "type": "string" },
+        "occurredAtMs": { "type": "integer" },
+        "encryptedPayload": { "type": "string" },
+        "encryptionVersion": { "type": "integer" },
+        "receiptScanned": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": [
+        "categoryId",
+        "monthKey",
+        "occurredAtMs",
+        "encryptedPayload",
+        "encryptionVersion",
+        "receiptScanned",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "SharedLendingLedger": {
+      "description": "Shared friend lending dashboard tracking how many times money was lent/borrowed, running balances, and settlement reminder schedule.",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "title": { "type": "string" },
+        "friendName": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "currencyCode": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "memberNames": { "type": "object" },
+        "lendCount": { "type": "integer" },
+        "borrowCount": { "type": "integer" },
+        "settledCount": { "type": "integer" },
+        "totalLentCents": { "type": "integer" },
+        "totalBorrowedCents": { "type": "integer" },
+        "netBalanceCents": { "type": "integer" },
+        "reminderIntervalDays": { "type": "integer" },
+        "nextReminderAtMs": { "type": "integer" },
+        "status": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "lastJoinedAt": { "type": "timestamp" }
+      },
+      "required": [
+        "ownerUid",
+        "title",
+        "friendName",
+        "inviteCode",
+        "currencyCode",
+        "memberUids",
+        "memberNames",
+        "lendCount",
+        "borrowCount",
+        "settledCount",
+        "totalLentCents",
+        "totalBorrowedCents",
+        "netBalanceCents",
+        "reminderIntervalDays",
+        "nextReminderAtMs",
+        "status",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "LendingEntry": {
+      "description": "Immutable append-only audit entry recording each lend, borrow, or debt settlement event within a shared ledger.",
+      "properties": {
+        "ledgerId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "entryType": { "type": "string" },
+        "amountCents": { "type": "integer" },
+        "note": { "type": "string" },
+        "occurredAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" }
+      },
+      "required": [
+        "ledgerId",
+        "memberUids",
+        "createdByUid",
+        "createdByName",
+        "entryType",
+        "amountCents",
+        "note",
+        "occurredAtMs",
+        "createdAtMs"
+      ]
+    },
+    "LedgerInvite": {
+      "description": "Single-document invite lookup mapping a 6-character share code to a shared lending ledger.",
+      "properties": {
+        "ledgerId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "title": { "type": "string" },
+        "createdAtMs": { "type": "integer" }
+      },
+      "required": ["ledgerId", "ownerUid", "title", "createdAtMs"]
+    },
+    "PublicUserDirectoryProfile": {
+      "description": "Minimal opt-in public profile for registered VaultLedger user discovery. Never stores email, raw phone, or financial records.",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "normalizedDisplayName": { "type": "string" },
+        "discoverabilityEnabled": { "type": "boolean" },
+        "phoneDiscoverabilityEnabled": { "type": "boolean" },
+        "phoneVerified": { "type": "boolean" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "normalizedDisplayName",
+        "discoverabilityEnabled",
+        "phoneDiscoverabilityEnabled",
+        "phoneVerified",
+        "updatedAtMs"
+      ]
+    },
+    "FriendRecord": {
+      "description": "Owner-private registered friend or E2EE manual contact. Sensitive phone numbers and notes live inside AES-256-GCM encryptedContactPayload.",
+      "properties": {
+        "contactType": { "type": "string" },
+        "linkedUid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "encryptedContactPayload": { "type": "string" },
+        "encryptionVersion": { "type": "integer" },
+        "inviteStatus": { "type": "string" },
+        "activeInviteToken": { "type": "string" },
+        "legacyContactId": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["contactType", "displayName", "inviteStatus", "createdAtMs", "updatedAtMs"]
+    },
+    "FriendRequest": {
+      "description": "Deterministic friend request keyed by minUid_maxUid enforcing single active request and authorized state transitions.",
+      "properties": {
+        "fromUid": { "type": "string" },
+        "fromDisplayName": { "type": "string" },
+        "toUid": { "type": "string" },
+        "toDisplayName": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "status": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": [
+        "fromUid",
+        "fromDisplayName",
+        "toUid",
+        "toDisplayName",
+        "participantUids",
+        "status",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    },
+    "AccountLinkToken": {
+      "description": "Opaque 192-bit single-use SMS invitation token with expiration for linking non-registered contacts once they join VaultLedger.",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "ownerDisplayName": { "type": "string" },
+        "contactId": { "type": "string" },
+        "status": { "type": "string" },
+        "expiresAtMs": { "type": "integer" },
+        "redeemedByUid": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": [
+        "ownerUid",
+        "ownerDisplayName",
+        "contactId",
+        "status",
+        "expiresAtMs",
+        "createdAtMs",
+        "updatedAtMs"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "entity": "UserProfile",
+      "access": "owner-only"
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "entity": "SpendingCategory",
+      "access": "owner-only"
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "entity": "EncryptedExpense",
+      "access": "owner-only"
+    },
+    "/users/{userId}/friends/{friendId}": {
+      "entity": "FriendRecord",
+      "access": "owner-only reads; owner CRUD for manual contacts; transactional reciprocal create/delete for accepted friend requests"
+    },
+    "/user_directory/{userId}": {
+      "entity": "PublicUserDirectoryProfile",
+      "access": "opt-in discoverable reads; owner-only writes; minimal fields only"
+    },
+    "/friend_requests/{requestId}": {
+      "entity": "FriendRequest",
+      "access": "participant-scoped reads; deterministic ID; sender create/cancel; recipient accept/reject"
+    },
+    "/account_link_tokens/{tokenId}": {
+      "entity": "AccountLinkToken",
+      "access": "single-doc get by authenticated users (no list); owner create/revoke; non-owner redeem if active and unexpired"
+    },
+    "/phone_index/{hmacKey}": {
+      "entity": "ServerOnlyPhoneIndex",
+      "access": "client read/write denied; Cloud Functions Admin SDK only"
+    },
+    "/rate_limits/{limitId}": {
+      "entity": "ServerOnlyRateLimit",
+      "access": "client read/write denied; Cloud Functions Admin SDK only"
+    },
+    "/shared_ledgers/{ledgerId}": {
+      "entity": "SharedLendingLedger",
+      "access": "member-scoped with invite-code join"
+    },
+    "/shared_ledgers/{ledgerId}/entries/{entryId}": {
+      "entity": "LendingEntry",
+      "access": "member-scoped append-only"
+    },
+    "/ledger_invites/{inviteCode}": {
+      "entity": "LedgerInvite",
+      "access": "single-doc get by authenticated users, no list"
+    }
+  }
+}

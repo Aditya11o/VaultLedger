@@ -1,0 +1,16 @@
+{
+  "name": "vaultledger-functions",
+  "version": "1.0.0",
+  "description": "Server-controlled HMAC-SHA256 verified phone discovery and rate-limited lookup functions for VaultLedger",
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "test": "node --test phoneLookup.test.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.0.0"
+  }
+}
