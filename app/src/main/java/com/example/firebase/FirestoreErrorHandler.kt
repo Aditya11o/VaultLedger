@@ -101,6 +101,7 @@ object FirestoreErrorHandler {
             streamName = streamName
         )
 
+        val appCheckReason = if (appCheckAvailable == false) lastKnownAppCheckFailureReason() else null
         val safeLogLine = buildString {
             append("Firestore failure op=").append(operation.name)
             append(" path=").append(sanitizedPath)
@@ -111,6 +112,9 @@ object FirestoreErrorHandler {
             append(" authState=").append(authState.name)
             append(" uidMatch=").append(uidMatchesExpected)
             append(" appCheckReady=").append(appCheckAvailable?.toString() ?: "UNKNOWN")
+            if (!appCheckReason.isNullOrBlank()) {
+                append(" appCheckReason=").append(appCheckReason)
+            }
         }
 
         // Safe log: omits tokens, keys, phone numbers, invite secrets, and raw user data

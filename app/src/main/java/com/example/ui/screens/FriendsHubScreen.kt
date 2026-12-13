@@ -74,8 +74,15 @@ import com.example.friends.RelationshipStatus
 import com.example.ui.DiscoverySearchMode
 import com.example.ui.FriendsUiState
 import com.example.ui.VaultUiState
+import androidx.compose.material.icons.filled.ReceiptLong
+import com.example.ui.components.EmptySplitsPlaceholder
 import com.example.ui.components.ResponsiveButtonPair
 import com.example.ui.components.SecurityPill
+import com.example.splits.FriendNetBalanceSummary
+import com.example.splits.SharedExpenseSplit
+import com.example.ui.components.NetBalancesPerFriendSection
+import com.example.ui.components.SharedExpenseSplitCard
+import com.example.ui.components.SplitSummaryStrip
 import com.example.ui.components.VaultCard
 import com.example.ui.components.VaultOutlinedButton
 import com.example.ui.components.VaultPrimaryButton
@@ -94,10 +101,10 @@ fun FriendsHubScreen(
     vaultState: VaultUiState,
     onSelectSection: (FriendsHubSection) -> Unit,
     onSetSearchMode: (DiscoverySearchMode) -> Unit,
-    onSetDialCode: (String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
-    onSubmitMobileSearch: () -> Unit,
+    onSubmitUsernameSearch: () -> Unit,
+    onSubmitEmailSearch: () -> Unit = {},
     onSendFriendRequest: (PublicUserProfile) -> Unit,
     onAcceptFriendRequest: (FriendRequest) -> Unit,
     onRejectFriendRequest: (FriendRequest) -> Unit,
@@ -109,10 +116,18 @@ fun FriendsHubScreen(
     onInviteContactViaSms: (FriendRecord) -> Unit,
     onRedeemInviteLink: (String) -> Unit,
     onLinkManualContact: (FriendRecord, PublicUserProfile) -> Unit,
-    onSaveDiscoverySettings: (discoverable: Boolean, phoneDiscoverable: Boolean) -> Unit,
-    onStartPhoneVerification: (rawPhone: String, dialCode: String) -> Unit,
-    onSubmitPhoneOtp: (code: String) -> Unit,
-    onResetPhoneVerification: () -> Unit,
+    onSaveDiscoverySettings: (discoverable: Boolean) -> Unit,
+    onClaimUsername: (String) -> Unit,
+    onReleaseUsername: () -> Unit,
+    // Group Split Expenses & Due Reminders callbacks
+    onMarkSplitPaid: (splitId: String, targetUid: String) -> Unit = { _, _ -> },
+    onRemindSplitParticipant: (splitId: String, targetUid: String) -> Unit = { _, _ -> },
+    onClaimSplitPaid: (splitId: String, claimNote: String) -> Unit = { _, _ -> },
+    onDeclineSplitClaim: (splitId: String, targetUid: String) -> Unit = { _, _ -> },
+    onPayViaUpi: (split: SharedExpenseSplit, amountCents: Long, overrideUpiId: String) -> Unit = { _, _, _ -> },
+    onSettleAllForFriend: (FriendNetBalanceSummary) -> Unit = {},
+    onClaimAllForFriend: (summary: FriendNetBalanceSummary, claimNote: String) -> Unit = { _, _ -> },
+    onPayFriendNetViaUpi: (summary: FriendNetBalanceSummary, amountCents: Long, overrideUpiId: String) -> Unit = { _, _, _ -> },
     // Existing Lending callbacks preserved intact
     onSelectLedger: (String?) -> Unit,
     onCreateLedger: (title: String, friendName: String, reminderDays: Int) -> Unit,
@@ -165,6 +180,20 @@ fun FriendsHubScreen(
                 leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 label = { Text("Friends (${friendsState.registeredFriends.size})", maxLines = 1, softWrap = false) },
                 modifier = Modifier.testTag("friends_subtab_friends")
+            )
+            FilterChip(
+                selected = friendsState.selectedSection == FriendsHubSection.SPLITS,
+                onClick = { onSelectSection(FriendsHubSection.SPLITS) },
+                leadingIcon = { Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = {
+                    val activeCount = vaultState.activeSplits.size
+                    Text(
+                        text = if (activeCount > 0) "Splits ($activeCount)" else "Splits",
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                },
+                modifier = Modifier.testTag("friends_subtab_splits")
             )
             FilterChip(
                 selected = friendsState.selectedSection == FriendsHubSection.REQUESTS,
@@ -237,10 +266,10 @@ fun FriendsHubScreen(
                             RegisteredUserDiscoveryCard(
                                 state = friendsState,
                                 onSetSearchMode = onSetSearchMode,
-                                onSetDialCode = onSetDialCode,
                                 onQueryChange = onSearchQueryChange,
                                 onClearSearch = onClearSearch,
-                                onSubmitMobileSearch = onSubmitMobileSearch,
+                                onSubmitUsernameSearch = onSubmitUsernameSearch,
+                                onSubmitEmailSearch = onSubmitEmailSearch,
                                 onInspectProfile = { inspectedProfile = it },
                                 onSendRequest = onSendFriendRequest
                             )
@@ -266,7 +295,7 @@ fun FriendsHubScreen(
                             item(key = "empty_registered_friends") {
                                 EmptyFriendsPlaceholderCard(
                                     title = "No registered friends yet",
-                                    subtitle = "Search by name or verified mobile number above, or invite someone from your private Contacts tab."
+                                    subtitle = "Search by display name, email ID, or @username above, or invite someone from your private Contacts tab."
                                 )
                             }
                         } else {
@@ -287,6 +316,77 @@ fun FriendsHubScreen(
                                     },
                                     onRemoveClick = { pendingRemoveFriend = friend }
                                 )
+                            }
+                        }
+                    }
+
+                    FriendsHubSection.SPLITS -> {
+                        item(key = "splits_summary_strip") {
+                            SplitSummaryStrip(vaultState = vaultState)
+                        }
+
+                        if (vaultState.friendNetBalances.isNotEmpty()) {
+                            item(key = "net_balances_per_friend") {
+                                NetBalancesPerFriendSection(
+                                    summaries = vaultState.friendNetBalances,
+                                    isMutating = vaultState.isMutatingSplit,
+                                    onSettleAllForFriend = onSettleAllForFriend,
+                                    onClaimAllForFriend = onClaimAllForFriend,
+                                    onPayFriendNetViaUpi = onPayFriendNetViaUpi
+                                )
+                            }
+                        }
+
+                        if (vaultState.splitExpenses.isEmpty()) {
+                            item(key = "empty_splits") {
+                                EmptySplitsPlaceholder()
+                            }
+                        } else {
+                            if (vaultState.activeSplits.isNotEmpty()) {
+                                item(key = "active_splits_header") {
+                                    VaultSectionHeader(
+                                        title = "Active Splits & Reminders (${vaultState.activeSplits.size})"
+                                    )
+                                }
+                                items(
+                                    items = vaultState.activeSplits,
+                                    key = { "active_split_${it.id}" }
+                                ) { split ->
+                                    SharedExpenseSplitCard(
+                                        split = split,
+                                        viewerUid = vaultState.uid,
+                                        isMutating = vaultState.isMutatingSplit,
+                                        onMarkPaid = onMarkSplitPaid,
+                                        onSendReminderPing = onRemindSplitParticipant,
+                                        onShareNudge = onShareText,
+                                        onClaimPaid = onClaimSplitPaid,
+                                        onDeclineClaim = onDeclineSplitClaim,
+                                        onPayViaUpi = onPayViaUpi
+                                    )
+                                }
+                            }
+                            if (vaultState.settledSplits.isNotEmpty()) {
+                                item(key = "settled_splits_header") {
+                                    VaultSectionHeader(
+                                        title = "Settled Splits (${vaultState.settledSplits.size})"
+                                    )
+                                }
+                                items(
+                                    items = vaultState.settledSplits,
+                                    key = { "settled_split_${it.id}" }
+                                ) { split ->
+                                    SharedExpenseSplitCard(
+                                        split = split,
+                                        viewerUid = vaultState.uid,
+                                        isMutating = vaultState.isMutatingSplit,
+                                        onMarkPaid = onMarkSplitPaid,
+                                        onSendReminderPing = onRemindSplitParticipant,
+                                        onShareNudge = onShareText,
+                                        onClaimPaid = onClaimSplitPaid,
+                                        onDeclineClaim = onDeclineSplitClaim,
+                                        onPayViaUpi = onPayViaUpi
+                                    )
+                                }
                             }
                         }
                     }
@@ -405,14 +505,11 @@ fun FriendsHubScreen(
     if (showDiscoveryDialog) {
         DiscoveryPrivacySettingsDialog(
             myDirectoryProfile = friendsState.myDirectoryProfile,
-            linkedVerifiedPhoneE164 = friendsState.linkedVerifiedPhoneE164,
-            phoneVerification = friendsState.phoneVerification,
             isMutating = friendsState.isMutating,
             onDismiss = { showDiscoveryDialog = false },
             onSaveDiscoverySettings = onSaveDiscoverySettings,
-            onStartPhoneVerification = onStartPhoneVerification,
-            onSubmitOtpCode = onSubmitPhoneOtp,
-            onResetPhoneVerification = onResetPhoneVerification
+            onClaimUsername = onClaimUsername,
+            onReleaseUsername = onReleaseUsername
         )
     }
 
@@ -533,8 +630,7 @@ private fun IdentityPrivacyHeaderCard(
     onOpenRedeemInvite: () -> Unit
 ) {
     val isDiscoverable = friendsState.myDirectoryProfile?.discoverabilityEnabled == true
-    val isPhoneVerified = !friendsState.linkedVerifiedPhoneE164.isNullOrBlank() ||
-        (friendsState.myDirectoryProfile?.phoneVerified == true)
+    val myUsername = friendsState.myDirectoryProfile?.username?.takeIf { it.isNotBlank() }
 
     VaultCard {
         Column(
@@ -554,9 +650,9 @@ private fun IdentityPrivacyHeaderCard(
                     )
                     Text(
                         text = if (isDiscoverable) {
-                            if (isPhoneVerified) "Discoverable • Mobile Verified" else "Discoverable by Name Only"
+                            if (myUsername != null) "Discoverable • Name, Email & @$myUsername" else "Discoverable by Name & Email"
                         } else {
-                            "Hidden from registered user search (Opt-In)"
+                            "Hidden from registered user search"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -570,7 +666,7 @@ private fun IdentityPrivacyHeaderCard(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Tune,
-                        contentDescription = "Configure discovery privacy and mobile verification",
+                        contentDescription = "Configure discovery privacy and username",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -579,8 +675,8 @@ private fun IdentityPrivacyHeaderCard(
             ResponsiveButtonPair(
                 first = { mod ->
                     VaultOutlinedButton(
-                        text = "Privacy & Phone",
-                        icon = Icons.Filled.PhoneAndroid,
+                        text = "Privacy & Handle",
+                        icon = Icons.Filled.Tune,
                         onClick = onOpenPrivacy,
                         modifier = mod.testTag("friends_privacy_settings_cta")
                     )
@@ -603,10 +699,10 @@ private fun IdentityPrivacyHeaderCard(
 private fun RegisteredUserDiscoveryCard(
     state: FriendsUiState,
     onSetSearchMode: (DiscoverySearchMode) -> Unit,
-    onSetDialCode: (String) -> Unit,
     onQueryChange: (String) -> Unit,
     onClearSearch: () -> Unit,
-    onSubmitMobileSearch: () -> Unit,
+    onSubmitUsernameSearch: () -> Unit,
+    onSubmitEmailSearch: () -> Unit,
     onInspectProfile: (PublicUserProfile) -> Unit,
     onSendRequest: (PublicUserProfile) -> Unit
 ) {
@@ -621,8 +717,9 @@ private fun RegisteredUserDiscoveryCard(
                 fontWeight = FontWeight.Bold
             )
 
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 FilterChip(
@@ -632,26 +729,17 @@ private fun RegisteredUserDiscoveryCard(
                     modifier = Modifier.testTag("search_mode_name")
                 )
                 FilterChip(
-                    selected = state.searchMode == DiscoverySearchMode.MOBILE,
-                    onClick = { onSetSearchMode(DiscoverySearchMode.MOBILE) },
-                    label = { Text("By Verified Mobile", maxLines = 1, softWrap = false) },
-                    modifier = Modifier.testTag("search_mode_mobile")
+                    selected = state.searchMode == DiscoverySearchMode.EMAIL,
+                    onClick = { onSetSearchMode(DiscoverySearchMode.EMAIL) },
+                    label = { Text("By Email", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("search_mode_email")
                 )
-            }
-
-            if (state.searchMode == DiscoverySearchMode.MOBILE) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    PhoneNumberNormalizer.supportedCountries.take(5).forEach { country ->
-                        FilterChip(
-                            selected = state.selectedDialCode == country.dialCode,
-                            onClick = { onSetDialCode(country.dialCode) },
-                            label = { Text("${country.isoCode} ${country.dialCode}", maxLines = 1) }
-                        )
-                    }
-                }
+                FilterChip(
+                    selected = state.searchMode == DiscoverySearchMode.USERNAME,
+                    onClick = { onSetSearchMode(DiscoverySearchMode.USERNAME) },
+                    label = { Text("By @Username", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.testTag("search_mode_username")
+                )
             }
 
             OutlinedTextField(
@@ -659,15 +747,15 @@ private fun RegisteredUserDiscoveryCard(
                 onValueChange = onQueryChange,
                 label = {
                     Text(
-                        if (state.searchMode == DiscoverySearchMode.NAME) {
-                            "Search by display name"
-                        } else {
-                            "Enter verified mobile number"
+                        when (state.searchMode) {
+                            DiscoverySearchMode.NAME -> "Search by name or email"
+                            DiscoverySearchMode.EMAIL -> "Enter registered email ID"
+                            DiscoverySearchMode.USERNAME -> "Enter @username handle"
                         }
                     )
                 },
-                prefix = if (state.searchMode == DiscoverySearchMode.MOBILE) {
-                    { Text("${state.selectedDialCode} ") }
+                prefix = if (state.searchMode == DiscoverySearchMode.USERNAME) {
+                    { Text("@") }
                 } else null,
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
@@ -682,8 +770,8 @@ private fun RegisteredUserDiscoveryCard(
                 },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = if (state.searchMode == DiscoverySearchMode.MOBILE) {
-                        KeyboardType.Phone
+                    keyboardType = if (state.searchMode == DiscoverySearchMode.EMAIL) {
+                        KeyboardType.Email
                     } else {
                         KeyboardType.Text
                     },
@@ -691,8 +779,10 @@ private fun RegisteredUserDiscoveryCard(
                 ),
                 keyboardActions = KeyboardActions(
                     onSearch = {
-                        if (state.searchMode == DiscoverySearchMode.MOBILE) {
-                            onSubmitMobileSearch()
+                        when (state.searchMode) {
+                            DiscoverySearchMode.USERNAME -> onSubmitUsernameSearch()
+                            DiscoverySearchMode.EMAIL -> onSubmitEmailSearch()
+                            DiscoverySearchMode.NAME -> Unit
                         }
                     }
                 ),
@@ -701,15 +791,25 @@ private fun RegisteredUserDiscoveryCard(
                     .testTag("friend_discovery_search_input")
             )
 
-            if (state.searchMode == DiscoverySearchMode.MOBILE) {
+            if (state.searchMode == DiscoverySearchMode.EMAIL) {
                 VaultPrimaryButton(
-                    text = if (state.isSearching) "Searching..." else "Search Verified Mobile",
+                    text = if (state.isSearching) "Searching..." else "Search by Email",
                     icon = Icons.Filled.Search,
                     enabled = !state.isSearching && state.searchQuery.isNotBlank(),
-                    onClick = onSubmitMobileSearch,
+                    onClick = onSubmitEmailSearch,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("submit_mobile_search_button")
+                        .testTag("submit_email_search_button")
+                )
+            } else if (state.searchMode == DiscoverySearchMode.USERNAME) {
+                VaultPrimaryButton(
+                    text = if (state.isSearching) "Searching..." else "Search @Username",
+                    icon = Icons.Filled.Search,
+                    enabled = !state.isSearching && state.searchQuery.isNotBlank(),
+                    onClick = onSubmitUsernameSearch,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("submit_username_search_button")
                 )
             }
 
@@ -720,7 +820,7 @@ private fun RegisteredUserDiscoveryCard(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     Text(
-                        text = "Searching opt-in VaultLedger directory...",
+                        text = "Searching registered VaultLedger users...",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -768,7 +868,7 @@ private fun RegisteredUserDiscoveryCard(
                 state.searchInfoNotice.isNullOrBlank()
             ) {
                 Text(
-                    text = "No matching discoverable VaultLedger user found. You can add them as a private Contact and send an SMS invite.",
+                    text = "No matching registered VaultLedger user found. Make sure they have signed in to VaultLedger, or invite them from Contacts.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -799,10 +899,20 @@ private fun RegisteredUserDiscoveryCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val subtitle = buildString {
+                                if (!profile.username.isNullOrBlank()) append("@${profile.username}")
+                                if (profile.email.isNotBlank()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(profile.email)
+                                }
+                                if (isEmpty()) append("VaultLedger Member")
+                            }
                             Text(
-                                text = if (profile.phoneVerified) "Verified VaultLedger User" else "VaultLedger Member",
+                                text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))

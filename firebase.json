@@ -1,13 +1,8 @@
 {
-  "firestore": [
-    {
-      "database": "ai-studio-android-pennywis-7224c73a-f6f7-4647-8b1a-cc3ae27e3d36",
-      "rules": "firestore.rules",
-      "indexes": "firestore.indexes.json"
-    }
-  ],
-  "functions": {
-    "source": "functions"
+  "firestore": {
+    "database": "(default)",
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
   },
   "emulators": {
     "firestore": {

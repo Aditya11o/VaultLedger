@@ -119,6 +119,7 @@ class VaultCryptoManager internal constructor(
         private const val DEK_BYTES = 32
         private const val PBKDF2_ITERATIONS = 120_000
         private const val PAYLOAD_VERSION_PREFIX = "v1:"
+        private const val BINARY_ENVELOPE_VERSION: Byte = 1
         private const val KEY_LOCKED_REASON =
             "Local vault key could not be unlocked. Restore your key using your cloud passphrase or 64-character recovery key."
     }
@@ -345,5 +346,48 @@ class VaultCryptoManager internal constructor(
                 receiptItems = items
             )
         }.getOrNull()
+    }
+
+    /**
+     * Encrypts arbitrary binary bytes (such as local receipt images) with the user's existing
+     * 256-bit AES-GCM DEK. Wire format: [1-byte version=1][12-byte random IV][ciphertext + GCM tag].
+     */
+    fun encryptBytes(uid: String, plaintext: ByteArray): ByteArray {
+        val dek = resolveUserDek(uid, allowCreateIfMissing = true)
+            ?: throw VaultKeyLockedException(KEY_LOCKED_REASON)
+        return try {
+            val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(dek, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+            val ciphertext = cipher.doFinal(plaintext)
+            ByteArray(1 + GCM_IV_BYTES + ciphertext.size).apply {
+                this[0] = BINARY_ENVELOPE_VERSION
+                System.arraycopy(iv, 0, this, 1, GCM_IV_BYTES)
+                System.arraycopy(ciphertext, 0, this, 1 + GCM_IV_BYTES, ciphertext.size)
+            }
+        } finally {
+            dek.fill(0)
+        }
+    }
+
+    /**
+     * Decrypts a binary envelope previously created by [encryptBytes].
+     * Returns null if malformed, unsupported version, tampered, or the local DEK is locked.
+     */
+    fun decryptBytes(uid: String, encrypted: ByteArray): ByteArray? {
+        if (encrypted.size <= 1 + GCM_IV_BYTES + 16) return null
+        if (encrypted[0] != BINARY_ENVELOPE_VERSION) return null
+        val dek = resolveUserDek(uid, allowCreateIfMissing = false) ?: return null
+        return try {
+            runCatching {
+                val iv = encrypted.copyOfRange(1, 1 + GCM_IV_BYTES)
+                val ciphertext = encrypted.copyOfRange(1 + GCM_IV_BYTES, encrypted.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(dek, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+                cipher.doFinal(ciphertext)
+            }.getOrNull()
+        } finally {
+            dek.fill(0)
+        }
     }
 }

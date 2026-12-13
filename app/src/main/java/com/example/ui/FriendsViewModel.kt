@@ -1,13 +1,9 @@
 package com.example.ui
 
-import android.app.Activity
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.auth.PhoneLinkResult
-import com.example.auth.PhoneVerificationCallbacks
-import com.example.auth.PhoneVerificationHelper
 import com.example.firebase.AndroidNetworkSyncMonitor
 import com.example.firebase.AuthAndAppCheckReadiness
 import com.example.firebase.NetworkConnectivityObserver
@@ -29,14 +25,12 @@ import com.example.friends.FriendRequestIdHelper
 import com.example.friends.FriendRequestRepository
 import com.example.friends.FriendRequestStatus
 import com.example.friends.FriendsHubSection
-import com.example.friends.PhoneLookupResult
 import com.example.friends.PhoneNumberNormalizer
 import com.example.friends.PublicUserProfile
 import com.example.friends.RelationshipStatus
 import com.example.friends.SmsInviteDraft
+import com.example.friends.UsernameValidator
 import com.example.security.VaultCryptoManager
-import com.google.firebase.auth.PhoneAuthCredential
-import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -46,26 +40,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+import com.example.firebase.FirestoreProvider
+import com.example.friends.EmailSearchHelper
+
 enum class DiscoverySearchMode {
     NAME,
-    MOBILE
+    EMAIL,
+    USERNAME
 }
-
-data class PhoneVerificationUiState(
-    val isSendingCode: Boolean = false,
-    val isVerifyingCode: Boolean = false,
-    val awaitingOtpCode: Boolean = false,
-    val verificationId: String? = null,
-    val pendingPhoneE164: String? = null,
-    val errorMessage: String? = null
-)
 
 data class FriendsUiState(
     val uid: String = "",
     val displayName: String = "",
     val selectedSection: FriendsHubSection = FriendsHubSection.FRIENDS,
     val myDirectoryProfile: PublicUserProfile? = null,
-    val linkedVerifiedPhoneE164: String? = null,
     val allFriendRecords: List<FriendRecord> = emptyList(),
     val friendRequests: List<FriendRequest> = emptyList(),
     val searchMode: DiscoverySearchMode = DiscoverySearchMode.NAME,
@@ -77,7 +65,6 @@ data class FriendsUiState(
     val searchError: String? = null,
     val searchInfoNotice: String? = null,
     val isMutating: Boolean = false,
-    val phoneVerification: PhoneVerificationUiState = PhoneVerificationUiState(),
     val pendingSmsDraft: SmsInviteDraft? = null,
     val syncStatus: VaultSyncStatus = VaultSyncStatus(),
     val statusMessage: String? = null,
@@ -127,7 +114,6 @@ class FriendsViewModel(
     private val contactDataSource: ContactDataSource,
     private val networkMonitor: NetworkConnectivityObserver,
     private val sharedKeyRevisionFlow: StateFlow<Int>,
-    private val readLinkedAuthPhone: () -> String? = { PhoneVerificationHelper.currentVerifiedPhoneE164() },
     private val searchDebounceMs: Long = 300L,
     private val checkAuthAndAppCheckReadiness: suspend (expectedUid: String, forceRefreshToken: Boolean) -> AuthAndAppCheckReadiness = { _, _ ->
         AuthAndAppCheckReadiness(
@@ -135,14 +121,15 @@ class FriendsViewModel(
             idTokenValid = true,
             appCheckAvailable = true
         )
-    }
+    },
+    private val email: String = "",
+    private val resumeFirestoreNetwork: () -> Unit = {}
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
         FriendsUiState(
             uid = uid,
             displayName = displayName,
-            linkedVerifiedPhoneE164 = runCatching { readLinkedAuthPhone() }.getOrNull(),
             syncStatus = VaultSyncStatus(isNetworkAvailable = networkMonitor.isCurrentlyOnline())
         )
     )
@@ -152,7 +139,6 @@ class FriendsViewModel(
     private var isNetworkOnline: Boolean = networkMonitor.isCurrentlyOnline()
     private var syncJob: Job? = null
     private var searchJob: Job? = null
-    private var lastResendToken: PhoneAuthProvider.ForceResendingToken? = null
 
     init {
         observeNetworkConnectivity()
@@ -191,24 +177,104 @@ class FriendsViewModel(
             )
         }
         val state = _uiState.value
-        if (state.searchMode == DiscoverySearchMode.NAME) {
-            searchJob?.cancel()
-            val normalized = PhoneNumberNormalizer.normalizeDisplayName(query)
-            if (normalized.length < FriendDiscoveryRepository.MIN_NAME_SEARCH_LENGTH) {
+        when (state.searchMode) {
+            DiscoverySearchMode.NAME -> {
+                searchJob?.cancel()
+                val trimmed = query.trim()
+                val normalized = PhoneNumberNormalizer.normalizeDisplayName(trimmed)
+                val normalizedEmail = EmailSearchHelper.normalizeEmail(trimmed)
+                if (normalized.length < FriendDiscoveryRepository.MIN_NAME_SEARCH_LENGTH &&
+                    normalizedEmail.length < FriendDiscoveryRepository.MIN_NAME_SEARCH_LENGTH
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            isSearching = false,
+                            hasExecutedSearch = false,
+                            searchResults = emptyList()
+                        )
+                    }
+                    return
+                }
+                searchJob = viewModelScope.launch {
+                    if (searchDebounceMs > 0L) delay(searchDebounceMs)
+                    executeNameSearch(query)
+                }
+            }
+
+            DiscoverySearchMode.EMAIL -> {
+                searchJob?.cancel()
+                val trimmed = query.trim()
+                if (trimmed.isBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            isSearching = false,
+                            hasExecutedSearch = false,
+                            searchResults = emptyList()
+                        )
+                    }
+                    return
+                }
+                if (EmailSearchHelper.isValidEmail(trimmed)) {
+                    searchJob = viewModelScope.launch {
+                        if (searchDebounceMs > 0L) delay(searchDebounceMs)
+                        executeEmailSearch(trimmed)
+                    }
+                }
+            }
+
+            DiscoverySearchMode.USERNAME -> Unit
+        }
+    }
+
+    fun submitEmailSearch() {
+        val raw = _uiState.value.searchQuery.trim()
+        if (!EmailSearchHelper.isValidEmail(raw)) {
+            _uiState.update {
+                it.copy(
+                    searchError = "Enter a valid registered email address (e.g. friend@gmail.com).",
+                    searchResults = emptyList(),
+                    hasExecutedSearch = false
+                )
+            }
+            return
+        }
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            executeEmailSearch(raw)
+        }
+    }
+
+    private suspend fun executeEmailSearch(rawEmail: String) {
+        _uiState.update {
+            it.copy(
+                isSearching = true,
+                hasExecutedSearch = true,
+                searchError = null,
+                searchInfoNotice = null,
+                searchResults = emptyList()
+            )
+        }
+        discoveryDataSource.searchByEmail(rawEmail, excludeUid = uid)
+            .onSuccess { matches ->
+                val deduped = matches.distinctBy { it.uid }.filter { it.uid != uid }
                 _uiState.update {
                     it.copy(
                         isSearching = false,
-                        hasExecutedSearch = false,
-                        searchResults = emptyList()
+                        searchResults = deduped,
+                        searchError = null
                     )
                 }
-                return
             }
-            searchJob = viewModelScope.launch {
-                if (searchDebounceMs > 0L) delay(searchDebounceMs)
-                executeNameSearch(query)
+            .onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update {
+                    it.copy(
+                        isSearching = false,
+                        searchResults = emptyList(),
+                        searchError = err.localizedMessage ?: "Unable to search by email."
+                    )
+                }
             }
-        }
     }
 
     fun clearSearch() {
@@ -225,16 +291,13 @@ class FriendsViewModel(
         }
     }
 
-    fun submitMobileSearch() {
-        val state = _uiState.value
-        val normalized = PhoneNumberNormalizer.normalizeToE164(
-            rawInput = state.searchQuery,
-            defaultDialCode = state.selectedDialCode
-        )
-        if (normalized == null) {
+    fun submitUsernameSearch() {
+        val raw = _uiState.value.searchQuery.trim()
+        val validationError = UsernameValidator.validate(raw)
+        if (validationError != null) {
             _uiState.update {
                 it.copy(
-                    searchError = "Enter a valid mobile number for ${state.selectedDialCode}.",
+                    searchError = validationError,
                     searchResults = emptyList(),
                     hasExecutedSearch = false
                 )
@@ -253,56 +316,26 @@ class FriendsViewModel(
                     searchResults = emptyList()
                 )
             }
-            when (val res = discoveryDataSource.searchByVerifiedPhone(normalized)) {
-                is PhoneLookupResult.Found -> {
-                    val profiles = if (res.profile.uid == uid) emptyList() else listOf(res.profile)
+            discoveryDataSource.searchByUsername(raw, excludeUid = uid)
+                .onSuccess { match ->
                     _uiState.update {
                         it.copy(
                             isSearching = false,
-                            searchResults = profiles
+                            searchResults = listOfNotNull(match?.takeIf { p -> p.uid != uid }),
+                            searchError = null
                         )
                     }
                 }
-
-                PhoneLookupResult.NotFound -> {
-                    _uiState.update {
-                        it.copy(
-                            isSearching = false,
-                            searchResults = emptyList()
-                        )
-                    }
-                }
-
-                is PhoneLookupResult.RateLimited -> {
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
                     _uiState.update {
                         it.copy(
                             isSearching = false,
                             searchResults = emptyList(),
-                            searchError = res.message
+                            searchError = err.localizedMessage ?: "Unable to search username."
                         )
                     }
                 }
-
-                is PhoneLookupResult.BackendUnavailable -> {
-                    _uiState.update {
-                        it.copy(
-                            isSearching = false,
-                            searchResults = emptyList(),
-                            searchInfoNotice = res.message
-                        )
-                    }
-                }
-
-                is PhoneLookupResult.Error -> {
-                    _uiState.update {
-                        it.copy(
-                            isSearching = false,
-                            searchResults = emptyList(),
-                            searchError = res.message
-                        )
-                    }
-                }
-            }
         }
     }
 
@@ -315,7 +348,30 @@ class FriendsViewModel(
                 searchInfoNotice = null
             )
         }
-        val result = discoveryDataSource.searchByDisplayName(query = query, excludeUid = uid)
+        val trimmed = query.trim()
+        val emailMatches = if (EmailSearchHelper.isValidEmail(trimmed)) {
+            discoveryDataSource.searchByEmail(trimmed, excludeUid = uid).getOrNull().orEmpty()
+        } else {
+            emptyList()
+        }
+        val usernameMatch = if (trimmed.startsWith("@") || UsernameValidator.isValid(trimmed)) {
+            discoveryDataSource.searchByUsername(trimmed, excludeUid = uid).getOrNull()
+        } else {
+            null
+        }
+
+        val result = if (trimmed.startsWith("@")) {
+            Result.success(listOfNotNull(usernameMatch))
+        } else {
+            discoveryDataSource.searchByDisplayName(query = query, excludeUid = uid).map { list ->
+                buildList {
+                    addAll(emailMatches)
+                    if (usernameMatch != null) add(usernameMatch)
+                    addAll(list)
+                }
+            }
+        }
+
         result.fold(
             onSuccess = { list ->
                 val deduped = list.distinctBy { it.uid }.filter { it.uid != uid }
@@ -340,26 +396,68 @@ class FriendsViewModel(
         )
     }
 
-    fun updateDiscoverySettings(
-        discoverabilityEnabled: Boolean,
-        phoneDiscoverabilityEnabled: Boolean
-    ) {
+    fun claimOrRenameUsername(rawUsername: String) {
         if (_uiState.value.isMutating) return
-        val currentState = _uiState.value
-        val verifiedPhone = runCatching { readLinkedAuthPhone() }.getOrNull()
-            ?: currentState.linkedVerifiedPhoneE164
-        val phoneVerified = !verifiedPhone.isNullOrBlank() ||
-            (currentState.myDirectoryProfile?.phoneVerified == true)
-
-        if (phoneDiscoverabilityEnabled && !phoneVerified) {
-            _uiState.update {
-                it.copy(errorMessage = "Verify and link your mobile number before enabling phone discovery.")
-            }
+        val validationError = UsernameValidator.validate(rawUsername)
+        if (validationError != null) {
+            _uiState.update { it.copy(errorMessage = validationError) }
             return
         }
+        val discoverable = _uiState.value.myDirectoryProfile?.discoverabilityEnabled ?: false
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutating = true, errorMessage = null) }
+            try {
+                discoveryDataSource.claimOrRenameUsername(
+                    uid = uid,
+                    displayName = displayName,
+                    rawUsername = rawUsername,
+                    discoverabilityEnabled = discoverable
+                ).onSuccess { updated ->
+                    _uiState.update {
+                        it.copy(
+                            myDirectoryProfile = updated,
+                            statusMessage = "Username @${updated.username} saved."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to update username.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isMutating = false) }
+            }
+        }
+    }
 
-        val effectivePhoneDiscoverable = discoverabilityEnabled && phoneVerified && phoneDiscoverabilityEnabled
-        val last4 = verifiedPhone?.let { PhoneNumberNormalizer.last4(it) }
+    fun releaseUsername() {
+        if (_uiState.value.isMutating) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutating = true, errorMessage = null) }
+            try {
+                discoveryDataSource.releaseUsername(uid)
+                    .onSuccess { updated ->
+                        _uiState.update {
+                            it.copy(
+                                myDirectoryProfile = updated,
+                                statusMessage = "Username removed."
+                            )
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(errorMessage = err.localizedMessage ?: "Unable to remove username.")
+                        }
+                    }
+            } finally {
+                _uiState.update { it.copy(isMutating = false) }
+            }
+        }
+    }
+
+    fun updateDiscoverySettings(discoverabilityEnabled: Boolean) {
+        if (_uiState.value.isMutating) return
+        val currentState = _uiState.value
 
         viewModelScope.launch {
             _uiState.update { it.copy(isMutating = true, errorMessage = null) }
@@ -367,27 +465,22 @@ class FriendsViewModel(
                 uid = uid,
                 displayName = currentState.displayName.ifBlank { displayName },
                 discoverabilityEnabled = discoverabilityEnabled,
-                phoneDiscoverabilityEnabled = effectivePhoneDiscoverable,
-                phoneVerified = phoneVerified,
-                phoneLast4 = last4
+                phoneDiscoverabilityEnabled = false,
+                phoneVerified = false,
+                phoneLast4 = null
             )
             result.fold(
                 onSuccess = { updated ->
-                    val baseMsg = if (discoverabilityEnabled) {
+                    val msg = if (discoverabilityEnabled) {
                         "Discovery settings updated."
                     } else {
                         "You are now hidden from registered user search."
-                    }
-                    val fullMsg = if (!updated.phoneIndexWarning.isNullOrBlank() && effectivePhoneDiscoverable) {
-                        "$baseMsg Note: ${updated.phoneIndexWarning}"
-                    } else {
-                        baseMsg
                     }
                     _uiState.update {
                         it.copy(
                             isMutating = false,
                             myDirectoryProfile = updated.profile,
-                            statusMessage = fullMsg
+                            statusMessage = msg
                         )
                     }
                 },
@@ -401,162 +494,6 @@ class FriendsViewModel(
                 }
             )
         }
-    }
-
-    fun startPhoneVerification(activity: Activity, rawPhone: String, dialCode: String) {
-        val e164 = PhoneNumberNormalizer.normalizeToE164(rawPhone, dialCode)
-        if (e164 == null) {
-            _uiState.update {
-                it.copy(
-                    phoneVerification = it.phoneVerification.copy(
-                        errorMessage = "Enter a valid mobile number for $dialCode."
-                    )
-                )
-            }
-            return
-        }
-
-        _uiState.update {
-            it.copy(
-                phoneVerification = PhoneVerificationUiState(
-                    isSendingCode = true,
-                    pendingPhoneE164 = e164
-                )
-            )
-        }
-
-        PhoneVerificationHelper.startPhoneVerification(
-            activity = activity,
-            e164Phone = e164,
-            resendToken = lastResendToken,
-            callbacks = object : PhoneVerificationCallbacks {
-                override fun onCodeSent(
-                    verificationId: String,
-                    resendToken: PhoneAuthProvider.ForceResendingToken
-                ) {
-                    lastResendToken = resendToken
-                    _uiState.update {
-                        it.copy(
-                            phoneVerification = it.phoneVerification.copy(
-                                isSendingCode = false,
-                                awaitingOtpCode = true,
-                                verificationId = verificationId,
-                                errorMessage = null
-                            ),
-                            statusMessage = "Verification code sent via SMS."
-                        )
-                    }
-                }
-
-                override fun onInstantCredential(credential: PhoneAuthCredential) {
-                    viewModelScope.launch {
-                        completePhoneCredentialLink(credential)
-                    }
-                }
-
-                override fun onVerificationFailed(message: String) {
-                    _uiState.update {
-                        it.copy(
-                            phoneVerification = it.phoneVerification.copy(
-                                isSendingCode = false,
-                                isVerifyingCode = false,
-                                errorMessage = message
-                            )
-                        )
-                    }
-                }
-            }
-        )
-    }
-
-    fun submitPhoneOtpCode(code: String) {
-        val verificationId = _uiState.value.phoneVerification.verificationId
-        if (verificationId.isNullOrBlank()) {
-            _uiState.update {
-                it.copy(
-                    phoneVerification = it.phoneVerification.copy(
-                        errorMessage = "Request an SMS verification code first."
-                    )
-                )
-            }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    phoneVerification = it.phoneVerification.copy(
-                        isVerifyingCode = true,
-                        errorMessage = null
-                    )
-                )
-            }
-            val result = PhoneVerificationHelper.verifyOtpAndLink(
-                verificationId = verificationId,
-                smsCode = code,
-                expectedUid = uid
-            )
-            handlePhoneLinkResult(result)
-        }
-    }
-
-    private suspend fun completePhoneCredentialLink(credential: PhoneAuthCredential) {
-        _uiState.update {
-            it.copy(
-                phoneVerification = it.phoneVerification.copy(
-                    isSendingCode = false,
-                    isVerifyingCode = true,
-                    errorMessage = null
-                )
-            )
-        }
-        val result = PhoneVerificationHelper.linkCredentialToCurrentUser(credential, expectedUid = uid)
-        handlePhoneLinkResult(result)
-    }
-
-    private suspend fun handlePhoneLinkResult(result: PhoneLinkResult) {
-        when (result) {
-            is PhoneLinkResult.Linked -> {
-                val currentDir = _uiState.value.myDirectoryProfile
-                val syncRes = discoveryDataSource.updateDiscoverySettings(
-                    uid = uid,
-                    displayName = _uiState.value.displayName.ifBlank { displayName },
-                    discoverabilityEnabled = currentDir?.discoverabilityEnabled ?: true,
-                    phoneDiscoverabilityEnabled = currentDir?.phoneDiscoverabilityEnabled ?: false,
-                    phoneVerified = true,
-                    phoneLast4 = result.last4
-                )
-                val warning = syncRes.getOrNull()?.phoneIndexWarning
-                _uiState.update {
-                    it.copy(
-                        linkedVerifiedPhoneE164 = result.verifiedPhoneE164,
-                        myDirectoryProfile = syncRes.getOrNull()?.profile ?: it.myDirectoryProfile,
-                        phoneVerification = PhoneVerificationUiState(),
-                        statusMessage = if (warning.isNullOrBlank()) {
-                            "Mobile number ending in ${result.last4} verified and linked to your Google account."
-                        } else {
-                            "Mobile ending in ${result.last4} linked to your account. $warning"
-                        }
-                    )
-                }
-            }
-
-            is PhoneLinkResult.Error -> {
-                _uiState.update {
-                    it.copy(
-                        phoneVerification = it.phoneVerification.copy(
-                            isSendingCode = false,
-                            isVerifyingCode = false,
-                            errorMessage = result.message
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    fun resetPhoneVerificationFlow() {
-        _uiState.update { it.copy(phoneVerification = PhoneVerificationUiState()) }
     }
 
     fun sendFriendRequest(targetProfile: PublicUserProfile) {
@@ -960,13 +897,25 @@ class FriendsViewModel(
     }
 
     fun retrySync() {
+        resumeFirestoreNetwork()
         startSyncListeners(isManualRetry = true)
     }
 
     fun onAppForegrounded() {
+        val onlineNow = networkMonitor.isCurrentlyOnline()
+        if (onlineNow != isNetworkOnline) {
+            isNetworkOnline = onlineNow
+            recomputeSyncStatus()
+        }
+        if (onlineNow) {
+            resumeFirestoreNetwork()
+        }
         val currentStatus = _uiState.value.syncStatus
-        if (currentStatus.errorMessage != null || currentStatus.retryingStreamCount > 0) {
-            retrySync()
+        if (currentStatus.errorMessage != null ||
+            currentStatus.retryingStreamCount > 0 ||
+            syncJob?.isActive != true
+        ) {
+            startSyncListeners(isManualRetry = false)
         }
     }
 
@@ -1021,6 +970,20 @@ class FriendsViewModel(
                 _uiState.update { it.copy(isLoading = false) }
                 recomputeSyncStatus()
                 return@launch
+            }
+
+            // Ensure this registered Google user has a searchable /user_directory/{uid} profile
+            // with displayName + normalizedEmail so friends can find them immediately by Name or Email.
+            launch {
+                discoveryDataSource.ensureDirectoryProfileInitialized(
+                    uid = uid,
+                    displayName = displayName,
+                    email = email
+                ).onSuccess { initialized ->
+                    if (initialized != null && _uiState.value.myDirectoryProfile == null) {
+                        _uiState.update { it.copy(myDirectoryProfile = initialized) }
+                    }
+                }
             }
 
             launch {
@@ -1122,7 +1085,8 @@ class FriendsViewModel(
         private val context: Context,
         private val uid: String,
         private val displayName: String,
-        private val sharedKeyRevisionFlow: StateFlow<Int>
+        private val sharedKeyRevisionFlow: StateFlow<Int>,
+        private val email: String = ""
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1146,6 +1110,10 @@ class FriendsViewModel(
                         forceRefreshIdToken = forceRefresh,
                         forceRefreshAppCheck = forceRefresh
                     )
+                },
+                email = email,
+                resumeFirestoreNetwork = {
+                    runCatching { FirestoreProvider.getInstance(appCtx).enableNetwork() }
                 }
             ) as T
         }

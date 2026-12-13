@@ -785,6 +785,7 @@ private fun SharedLedgerDetailView(
                 val (badgeLabel, badgeColor) = when (entry.entryType) {
                     "lend" -> "LENT" to MaterialTheme.colorScheme.primary
                     "borrow" -> "BORROWED" to MaterialTheme.colorScheme.secondary
+                    "reversal" -> "REVERSED" to MaterialTheme.colorScheme.error
                     else -> "SETTLED" to MaterialTheme.colorScheme.tertiary
                 }
                 val actorAttribution = LendingBalanceEngine.entryActorLabel(entry, viewerUid)
@@ -1011,15 +1012,15 @@ private fun JoinSharedLedgerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Enter the 6-character invite code shared by your friend (format: VL-XXXXXX).",
+                    text = "Enter the invite code shared by your friend (format: VL-XXXXXXXXXX).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = code,
-                    onValueChange = { code = it.uppercase().take(9) },
+                    onValueChange = { code = it.uppercase().take(15) },
                     label = { Text("Invite Code") },
-                    placeholder = { Text("VL-7K9M2P") },
+                    placeholder = { Text("VL-7K9M2P4X8Q") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1031,7 +1032,7 @@ private fun JoinSharedLedgerDialog(
             VaultPrimaryButton(
                 text = "Join",
                 onClick = { onJoin(code) },
-                enabled = code.trim().length >= 8,
+                enabled = code.trim().matches(Regex("^VL-[A-Z0-9]{6,12}$")),
                 minHeight = 44.dp,
                 modifier = Modifier.testTag("confirm_join_ledger_button")
             )
@@ -1098,6 +1099,26 @@ private fun LendingEntryDialog(
                     label = { Text("Amount ($currencyCode)") },
                     placeholder = { Text(if (fractionDigits == 0) "0" else "0.00") },
                     singleLine = true,
+                    isError = entryType == "settlement" &&
+                        defaultAmountCents > 0L &&
+                        (LedgerFormatting.parseAmountToMinorUnits(amountText, currencyCode) ?: 0L) > defaultAmountCents,
+                    supportingText = if (entryType == "settlement" && defaultAmountCents > 0L) {
+                        val parsed = LedgerFormatting.parseAmountToMinorUnits(amountText, currencyCode)
+                        if (parsed != null && parsed > defaultAmountCents) {
+                            {
+                                Text(
+                                    text = "Exceeds outstanding balance (${LedgerFormatting.formatCents(defaultAmountCents, currencyCode)}). Settle in full, then add a separate lend/borrow entry for the remainder.",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        } else {
+                            {
+                                Text(
+                                    text = "Up to ${LedgerFormatting.formatCents(defaultAmountCents, currencyCode)} outstanding."
+                                )
+                            }
+                        }
+                    } else null,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (fractionDigits == 0) KeyboardType.Number else KeyboardType.Decimal
                     ),
@@ -1119,16 +1140,18 @@ private fun LendingEntryDialog(
         },
         confirmButton = {
             val parsedMinorUnits = LedgerFormatting.parseAmountToMinorUnits(amountText, currencyCode)
+            val exceedsSettlementLimit = entryType == "settlement" &&
+                (defaultAmountCents <= 0L || (parsedMinorUnits != null && parsedMinorUnits > defaultAmountCents))
             val busy = isSubmitting || hasSubmitted
             VaultPrimaryButton(
                 text = if (busy) "Saving..." else "Confirm",
                 onClick = {
                     val minorUnits = parsedMinorUnits ?: return@VaultPrimaryButton
-                    if (busy) return@VaultPrimaryButton
+                    if (busy || exceedsSettlementLimit) return@VaultPrimaryButton
                     hasSubmitted = true
                     onConfirm(minorUnits, note)
                 },
-                enabled = parsedMinorUnits != null && !busy,
+                enabled = parsedMinorUnits != null && !exceedsSettlementLimit && !busy,
                 minHeight = 44.dp,
                 modifier = Modifier.testTag("confirm_lending_entry_button")
             )

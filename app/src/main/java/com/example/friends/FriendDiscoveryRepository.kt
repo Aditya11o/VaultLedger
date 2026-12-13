@@ -1,18 +1,20 @@
 package com.example.friends
 
 import android.content.Context
-import com.example.R
 import com.example.data.VaultSyncException
 import com.example.firebase.FirestoreErrorHandler
 import com.example.firebase.FirestoreOperation
+import com.example.firebase.FirestoreProvider
 import com.example.firebase.SyncRetryPolicy
 import com.example.firebase.SyncSnapshot
 import com.example.firebase.SyncStreamEvent
 import com.example.firebase.ensureAuthAndAppCheckReady
 import com.example.firebase.resilientSyncFlow
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.MetadataChanges
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
@@ -44,20 +46,123 @@ object DiscoveryClockHelper {
 }
 
 /**
- * Manages opt-in registered user discovery backed by `/user_directory/{uid}` (name search)
- * and server-controlled HMAC-SHA256 Cloud Functions (verified mobile search).
+ * Manages opt-in registered user discovery backed by the authoritative 2-document model:
+ * `/user_directory/{uid}` (authoritative profile & privacy toggle) and `/usernames/{handle}`
+ * (unique handle ownership claim). Never writes duplicated discovery flags to `/users/{uid}`.
  */
 class FriendDiscoveryRepository(
     context: Context,
-    private val phoneLookupService: PhoneLookupService = FirebasePhoneLookupBackendClient(),
     private val retryPolicy: SyncRetryPolicy = SyncRetryPolicy()
 ) : FriendDiscoveryDataSource {
 
-    private val databaseId: String = context.getString(R.string.firestore_database_id)
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(databaseId)
+    private val db: FirebaseFirestore = FirestoreProvider.getInstance(context)
 
     private fun directoryCol() = db.collection("user_directory")
+    private fun usernamesCol() = db.collection("usernames")
     private fun userDoc(uid: String) = db.collection("users").document(uid)
+
+    private fun resolveVerifiedEmail(fallbackEmail: String = ""): String {
+        val tokenEmail = runCatching { FirebaseAuth.getInstance().currentUser?.email }.getOrNull()
+        val chosen = tokenEmail?.trim()?.takeIf { it.isNotBlank() } ?: fallbackEmail.trim()
+        return EmailSearchHelper.normalizeEmail(chosen)
+    }
+
+    override suspend fun ensureDirectoryProfileInitialized(
+        uid: String,
+        displayName: String,
+        email: String
+    ): Result<PublicUserProfile?> = try {
+        val cleanName = displayName.trim().ifBlank { "Vault Member" }.take(80)
+        val normalizedName = PhoneNumberNormalizer.normalizeDisplayName(cleanName)
+        val normalizedEmail = resolveVerifiedEmail(email)
+        val dirRef = directoryCol().document(uid)
+
+        val profile = db.runTransaction { tx ->
+            val dirSnap = tx.get(dirRef)
+            val clientNow = System.currentTimeMillis()
+            val safeUpdatedAtMs = DiscoveryClockHelper.computeSafeDirectoryUpdatedAtMs(
+                clientNowMs = clientNow,
+                existingUpdatedAtMs = dirSnap.getLong("updatedAtMs")
+            )
+
+            if (!dirSnap.exists()) {
+                val directoryData = buildMap<String, Any> {
+                    put("uid", uid)
+                    put("displayName", cleanName)
+                    put("normalizedDisplayName", normalizedName)
+                    if (normalizedEmail.isNotBlank()) {
+                        put("email", normalizedEmail)
+                        put("normalizedEmail", normalizedEmail)
+                    }
+                    put("discoverabilityEnabled", true)
+                    put("updatedAtMs", safeUpdatedAtMs)
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }
+                tx.set(dirRef, directoryData)
+                PublicUserProfile(
+                    uid = uid,
+                    displayName = cleanName,
+                    normalizedDisplayName = normalizedName,
+                    discoverabilityEnabled = true,
+                    updatedAtMs = safeUpdatedAtMs,
+                    email = normalizedEmail,
+                    normalizedEmail = normalizedEmail
+                )
+            } else {
+                val existing = dirSnap.toPublicUserProfile()
+                val existingEmail = EmailSearchHelper.normalizeEmail(existing.normalizedEmail.ifBlank { existing.email })
+                val needsEmailBackfill = normalizedEmail.isNotBlank() && existingEmail != normalizedEmail
+                val needsNameBackfill = existing.displayName.isBlank() || existing.normalizedDisplayName.isBlank()
+                if (!needsEmailBackfill && !needsNameBackfill) {
+                    existing
+                } else {
+                    val effectiveName = existing.displayName.ifBlank { cleanName }.take(80)
+                    val effectiveNormName = PhoneNumberNormalizer.normalizeDisplayName(effectiveName)
+                    val existingUsername = existing.username?.takeIf { UsernameValidator.isValid(it) }
+                    val updatedData = buildMap<String, Any> {
+                        put("uid", uid)
+                        put("displayName", effectiveName)
+                        put("normalizedDisplayName", effectiveNormName)
+                        if (existingUsername != null) {
+                            put("username", existingUsername)
+                        }
+                        if (normalizedEmail.isNotBlank()) {
+                            put("email", normalizedEmail)
+                            put("normalizedEmail", normalizedEmail)
+                        }
+                        put("discoverabilityEnabled", existing.discoverabilityEnabled)
+                        put("updatedAtMs", safeUpdatedAtMs)
+                        put("updatedAt", FieldValue.serverTimestamp())
+                    }
+                    tx.set(dirRef, updatedData)
+                    existing.copy(
+                        displayName = effectiveName,
+                        normalizedDisplayName = effectiveNormName,
+                        email = normalizedEmail.ifBlank { existing.email },
+                        normalizedEmail = normalizedEmail.ifBlank { existing.normalizedEmail },
+                        updatedAtMs = safeUpdatedAtMs
+                    )
+                }
+            }
+        }.await()
+
+        Result.success(profile)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(
+            VaultSyncException(
+                FirestoreErrorHandler.handleWithDiagnostics(
+                    throwable = e,
+                    operation = FirestoreOperation.WRITE,
+                    path = "user_directory/$uid",
+                    expectedUid = uid,
+                    streamName = "directory_init"
+                ).userMessage,
+                e
+            )
+        )
+    }
 
     override fun observeMyDirectoryProfileWithSync(uid: String): Flow<SyncStreamEvent<PublicUserProfile?>> =
         resilientSyncFlow(
@@ -111,84 +216,72 @@ class FriendDiscoveryRepository(
     ): Result<DiscoveryUpdateResult> = try {
         val cleanName = displayName.trim().ifBlank { "Vault Member" }.take(80)
         val normalizedName = PhoneNumberNormalizer.normalizeDisplayName(cleanName)
-        val effectivePhoneDiscoverable = discoverabilityEnabled && phoneVerified && phoneDiscoverabilityEnabled
         val dirRef = directoryCol().document(uid)
-        val userRef = userDoc(uid)
 
-        val (profile, hadPriorVerifiedOrPhoneDiscovery) = db.runTransaction { tx ->
+        val profile = db.runTransaction { tx ->
             val dirSnap = tx.get(dirRef)
-            val userSnap = tx.get(userRef)
+            val existingUsername = dirSnap.getString("username")?.takeIf { UsernameValidator.isValid(it) }
+            val usernameRef = existingUsername?.let { usernamesCol().document(it) }
+            val usernameSnap = usernameRef?.let { tx.get(it) }
+
             val clientNow = System.currentTimeMillis()
-
-            val prevPhoneFlag = dirSnap.exists() && (
-                dirSnap.getBoolean("phoneVerified") == true ||
-                    dirSnap.getBoolean("phoneDiscoverabilityEnabled") == true
-                )
-
             val safeDirUpdatedAtMs = DiscoveryClockHelper.computeSafeDirectoryUpdatedAtMs(
                 clientNowMs = clientNow,
                 existingUpdatedAtMs = dirSnap.getLong("updatedAtMs")
             )
 
-            val directoryData = mapOf(
-                "uid" to uid,
-                "displayName" to cleanName,
-                "normalizedDisplayName" to normalizedName,
-                "discoverabilityEnabled" to discoverabilityEnabled,
-                "phoneDiscoverabilityEnabled" to effectivePhoneDiscoverable,
-                "phoneVerified" to phoneVerified,
-                "updatedAtMs" to safeDirUpdatedAtMs,
-                "updatedAt" to FieldValue.serverTimestamp()
+            val normalizedEmail = resolveVerifiedEmail(
+                dirSnap.getString("normalizedEmail") ?: dirSnap.getString("email").orEmpty()
             )
+            val directoryData = buildMap<String, Any> {
+                put("uid", uid)
+                put("displayName", cleanName)
+                put("normalizedDisplayName", normalizedName)
+                if (existingUsername != null && usernameSnap?.exists() == true && usernameSnap.getString("uid") == uid) {
+                    put("username", existingUsername)
+                }
+                if (normalizedEmail.isNotBlank()) {
+                    put("email", normalizedEmail)
+                    put("normalizedEmail", normalizedEmail)
+                }
+                put("discoverabilityEnabled", discoverabilityEnabled)
+                put("updatedAtMs", safeDirUpdatedAtMs)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
             tx.set(dirRef, directoryData)
 
-            // Only update /users/{uid} if the profile document already exists so we never
-            // attempt to create an incomplete/invalid /users/{uid} document or fail on skewed clocks.
-            if (userSnap.exists()) {
-                val safeUserUpdatedAtMs = DiscoveryClockHelper.computeSafeUserProfileUpdatedAtMs(
-                    clientNowMs = clientNow,
-                    existingCreatedAtMs = userSnap.getLong("createdAtMs"),
-                    existingUpdatedAtMs = userSnap.getLong("updatedAtMs")
+            // Keep /usernames/{handle}.discoverabilityEnabled atomically aligned with /user_directory/{uid}
+            if (existingUsername != null && usernameRef != null && usernameSnap != null &&
+                usernameSnap.exists() && usernameSnap.getString("uid") == uid
+            ) {
+                val claimUpdatedAt = DiscoveryClockHelper.computeSafeDirectoryUpdatedAtMs(
+                    clientNowMs = safeDirUpdatedAtMs,
+                    existingUpdatedAtMs = usernameSnap.getLong("updatedAtMs")
                 )
-                val userProfileUpdates = buildMap<String, Any> {
-                    put("discoverabilityEnabled", discoverabilityEnabled)
-                    put("phoneDiscoverabilityEnabled", effectivePhoneDiscoverable)
-                    put("phoneVerified", phoneVerified)
-                    if (phoneVerified && !phoneLast4.isNullOrBlank()) {
-                        put("phoneLast4", phoneLast4.take(4))
-                    } else if (!phoneVerified) {
-                        put("phoneLast4", FieldValue.delete())
-                    }
-                    put("updatedAtMs", safeUserUpdatedAtMs)
-                    put("updatedAt", FieldValue.serverTimestamp())
-                }
-                tx.update(userRef, userProfileUpdates)
+                tx.update(
+                    usernameRef,
+                    mapOf(
+                        "discoverabilityEnabled" to discoverabilityEnabled,
+                        "updatedAtMs" to claimUpdatedAt
+                    )
+                )
             }
 
-            val updatedProfile = PublicUserProfile(
+            PublicUserProfile(
                 uid = uid,
                 displayName = cleanName,
                 normalizedDisplayName = normalizedName,
                 discoverabilityEnabled = discoverabilityEnabled,
-                phoneDiscoverabilityEnabled = effectivePhoneDiscoverable,
-                phoneVerified = phoneVerified,
-                updatedAtMs = safeDirUpdatedAtMs
+                phoneDiscoverabilityEnabled = false,
+                phoneVerified = false,
+                updatedAtMs = safeDirUpdatedAtMs,
+                username = if (usernameSnap?.exists() == true && usernameSnap.getString("uid") == uid) existingUsername else null,
+                email = normalizedEmail,
+                normalizedEmail = normalizedEmail
             )
-            updatedProfile to prevPhoneFlag
         }.await()
 
-        var phoneIndexWarning: String? = null
-        if (phoneVerified || hadPriorVerifiedOrPhoneDiscovery) {
-            val syncRes = phoneLookupService.syncVerifiedPhoneIndex(
-                phoneDiscoverabilityEnabled = effectivePhoneDiscoverable,
-                displayName = cleanName
-            )
-            if (syncRes.isFailure) {
-                phoneIndexWarning = syncRes.exceptionOrNull()?.localizedMessage
-            }
-        }
-
-        Result.success(DiscoveryUpdateResult(profile = profile, phoneIndexWarning = phoneIndexWarning))
+        Result.success(DiscoveryUpdateResult(profile = profile, phoneIndexWarning = null))
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {
@@ -206,35 +299,403 @@ class FriendDiscoveryRepository(
         )
     }
 
+    override suspend fun checkUsernameAvailability(rawUsername: String): Result<Boolean> = try {
+        val validationError = UsernameValidator.validate(rawUsername)
+        if (validationError != null) {
+            Result.failure(IllegalArgumentException(validationError))
+        } else {
+            val normalized = UsernameValidator.normalize(rawUsername)
+            val snap = usernamesCol().document(normalized).get().await()
+            Result.success(!snap.exists())
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        // Private claims owned by another user return PERMISSION_DENIED on get -> unavailable
+        val message = e.message.orEmpty()
+        if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+            Result.success(false)
+        } else {
+            Result.failure(
+                VaultSyncException(
+                    FirestoreErrorHandler.handle(e, FirestoreOperation.READ, "usernames/$rawUsername"),
+                    e
+                )
+            )
+        }
+    }
+
+    override suspend fun claimOrRenameUsername(
+        uid: String,
+        displayName: String,
+        rawUsername: String,
+        discoverabilityEnabled: Boolean
+    ): Result<PublicUserProfile> = try {
+        val validationError = UsernameValidator.validate(rawUsername)
+        require(validationError == null) { validationError ?: "Invalid username." }
+        val normalized = UsernameValidator.normalize(rawUsername)
+        val cleanName = displayName.trim().ifBlank { "Vault Member" }.take(80)
+        val normalizedName = PhoneNumberNormalizer.normalizeDisplayName(cleanName)
+
+        val dirRef = directoryCol().document(uid)
+        val newUsernameRef = usernamesCol().document(normalized)
+
+        val profile = db.runTransaction { tx ->
+            val dirSnap = tx.get(dirRef)
+            val newUsernameSnap = tx.get(newUsernameRef)
+            val existingUsername = dirSnap.getString("username")?.takeIf { it.isNotBlank() }
+            val oldUsernameRef = existingUsername
+                ?.takeIf { it != normalized }
+                ?.let { usernamesCol().document(it) }
+            val oldUsernameSnap = oldUsernameRef?.let { tx.get(it) }
+
+            if (newUsernameSnap.exists() && newUsernameSnap.getString("uid") != uid) {
+                throw IllegalStateException("Username @$normalized is already taken.")
+            }
+
+            val clientNow = System.currentTimeMillis()
+            val safeDirUpdatedAtMs = DiscoveryClockHelper.computeSafeDirectoryUpdatedAtMs(
+                clientNowMs = clientNow,
+                existingUpdatedAtMs = dirSnap.getLong("updatedAtMs")
+            )
+
+            // Release previous handle atomically when renaming
+            if (oldUsernameRef != null && oldUsernameSnap != null &&
+                oldUsernameSnap.exists() && oldUsernameSnap.getString("uid") == uid
+            ) {
+                tx.delete(oldUsernameRef)
+            }
+
+            if (newUsernameSnap.exists() && newUsernameSnap.getString("uid") == uid) {
+                val safeClaimUpdated = DiscoveryClockHelper.computeSafeDirectoryUpdatedAtMs(
+                    clientNowMs = safeDirUpdatedAtMs,
+                    existingUpdatedAtMs = newUsernameSnap.getLong("updatedAtMs")
+                )
+                tx.update(
+                    newUsernameRef,
+                    mapOf(
+                        "discoverabilityEnabled" to discoverabilityEnabled,
+                        "updatedAtMs" to safeClaimUpdated
+                    )
+                )
+            } else {
+                tx.set(
+                    newUsernameRef,
+                    mapOf(
+                        "uid" to uid,
+                        "discoverabilityEnabled" to discoverabilityEnabled,
+                        "createdAtMs" to safeDirUpdatedAtMs,
+                        "updatedAtMs" to safeDirUpdatedAtMs
+                    )
+                )
+            }
+
+            val normalizedEmail = resolveVerifiedEmail(
+                dirSnap.getString("normalizedEmail") ?: dirSnap.getString("email").orEmpty()
+            )
+            val updatedDirData = buildMap<String, Any> {
+                put("uid", uid)
+                put("displayName", cleanName)
+                put("normalizedDisplayName", normalizedName)
+                put("username", normalized)
+                if (normalizedEmail.isNotBlank()) {
+                    put("email", normalizedEmail)
+                    put("normalizedEmail", normalizedEmail)
+                }
+                put("discoverabilityEnabled", discoverabilityEnabled)
+                put("updatedAtMs", safeDirUpdatedAtMs)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            tx.set(dirRef, updatedDirData)
+
+            PublicUserProfile(
+                uid = uid,
+                displayName = cleanName,
+                normalizedDisplayName = normalizedName,
+                discoverabilityEnabled = discoverabilityEnabled,
+                phoneDiscoverabilityEnabled = false,
+                phoneVerified = false,
+                updatedAtMs = safeDirUpdatedAtMs,
+                username = normalized,
+                email = normalizedEmail,
+                normalizedEmail = normalizedEmail
+            )
+        }.await()
+
+        Result.success(profile)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IllegalArgumentException) {
+        Result.failure(e)
+    } catch (e: IllegalStateException) {
+        Result.failure(e)
+    } catch (e: FirebaseFirestoreException) {
+        if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            val normalized = UsernameValidator.normalize(rawUsername)
+            // When another user owns @handle with discoverabilityEnabled == false, Firestore rules
+            // deny reading /usernames/{handle} inside the transaction. Surface a clear taken message.
+            val diag = FirestoreErrorHandler.handleWithDiagnostics(
+                throwable = e,
+                operation = FirestoreOperation.WRITE,
+                path = "usernames/$normalized",
+                expectedUid = uid,
+                streamName = "username_claim"
+            )
+            if (diag.context.uidMatchesExpected) {
+                return Result.failure(
+                    IllegalStateException("Username @$normalized is already taken.")
+                )
+            }
+            return Result.failure(VaultSyncException(diag.userMessage, e))
+        }
+        Result.failure(
+            VaultSyncException(
+                FirestoreErrorHandler.handleWithDiagnostics(
+                    throwable = e,
+                    operation = FirestoreOperation.WRITE,
+                    path = "usernames/$rawUsername",
+                    expectedUid = uid,
+                    streamName = "username_claim"
+                ).userMessage,
+                e
+            )
+        )
+    } catch (e: Throwable) {
+        Result.failure(
+            VaultSyncException(
+                FirestoreErrorHandler.handleWithDiagnostics(
+                    throwable = e,
+                    operation = FirestoreOperation.WRITE,
+                    path = "usernames/$rawUsername",
+                    expectedUid = uid,
+                    streamName = "username_claim"
+                ).userMessage,
+                e
+            )
+        )
+    }
+
+    override suspend fun releaseUsername(uid: String): Result<PublicUserProfile> = try {
+        val dirRef = directoryCol().document(uid)
+        val profile = db.runTransaction { tx ->
+            val dirSnap = tx.get(dirRef)
+            require(dirSnap.exists()) { "Directory profile does not exist." }
+            val existing = dirSnap.toPublicUserProfile()
+            val existingUsername = existing.username?.takeIf { it.isNotBlank() }
+            val usernameRef = existingUsername?.let { usernamesCol().document(it) }
+            val usernameSnap = usernameRef?.let { tx.get(it) }
+
+            val safeUpdatedAtMs = DiscoveryClockHelper.computeSafeDirectoryUpdatedAtMs(
+                clientNowMs = System.currentTimeMillis(),
+                existingUpdatedAtMs = existing.updatedAtMs
+            )
+
+            if (usernameRef != null && usernameSnap != null &&
+                usernameSnap.exists() && usernameSnap.getString("uid") == uid
+            ) {
+                tx.delete(usernameRef)
+            }
+
+            val normalizedEmail = resolveVerifiedEmail(
+                existing.normalizedEmail.ifBlank { existing.email }
+            )
+            val releasedDirData = buildMap<String, Any> {
+                put("uid", uid)
+                put("displayName", existing.displayName.ifBlank { "Vault Member" })
+                put(
+                    "normalizedDisplayName",
+                    existing.normalizedDisplayName.ifBlank {
+                        PhoneNumberNormalizer.normalizeDisplayName(existing.displayName.ifBlank { "Vault Member" })
+                    }
+                )
+                if (normalizedEmail.isNotBlank()) {
+                    put("email", normalizedEmail)
+                    put("normalizedEmail", normalizedEmail)
+                }
+                put("discoverabilityEnabled", existing.discoverabilityEnabled)
+                put("updatedAtMs", safeUpdatedAtMs)
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            tx.set(dirRef, releasedDirData)
+
+            existing.copy(
+                username = null,
+                email = normalizedEmail,
+                normalizedEmail = normalizedEmail,
+                updatedAtMs = safeUpdatedAtMs
+            )
+        }.await()
+
+        Result.success(profile)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IllegalArgumentException) {
+        Result.failure(e)
+    } catch (e: Throwable) {
+        Result.failure(
+            VaultSyncException(
+                FirestoreErrorHandler.handle(e, FirestoreOperation.DELETE, "user_directory/$uid"),
+                e
+            )
+        )
+    }
+
+    override suspend fun searchByUsername(
+        rawUsername: String,
+        excludeUid: String
+    ): Result<PublicUserProfile?> = try {
+        val normalized = UsernameValidator.normalize(rawUsername)
+        if (!UsernameValidator.isValid(normalized)) {
+            Result.success(null)
+        } else {
+            val claimSnap = usernamesCol().document(normalized).get().await()
+            if (!claimSnap.exists() || claimSnap.getBoolean("discoverabilityEnabled") != true) {
+                Result.success(null)
+            } else {
+                val targetUid = claimSnap.getString("uid").orEmpty()
+                if (targetUid.isBlank() || targetUid == excludeUid) {
+                    Result.success(null)
+                } else {
+                    val dirSnap = directoryCol().document(targetUid).get().await()
+                    val profile = dirSnap.takeIf { it.exists() }?.toPublicUserProfile()
+                    if (profile != null && profile.discoverabilityEnabled) {
+                        Result.success(profile)
+                    } else {
+                        Result.success(null)
+                    }
+                }
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        val message = e.message.orEmpty()
+        if (message.contains("PERMISSION_DENIED", ignoreCase = true)) {
+            // Non-discoverable handle behaves identically to not found
+            Result.success(null)
+        } else {
+            Result.failure(
+                VaultSyncException(
+                    FirestoreErrorHandler.handle(e, FirestoreOperation.READ, "usernames/$rawUsername"),
+                    e
+                )
+            )
+        }
+    }
+
+    override suspend fun cleanupAccountDirectoryAndUsername(uid: String): Result<Unit> = try {
+        val userRef = userDoc(uid)
+        val dirRef = directoryCol().document(uid)
+        db.runTransaction { tx ->
+            val userSnap = tx.get(userRef)
+            val dirSnap = tx.get(dirRef)
+            val existingUsername = dirSnap.getString("username")?.takeIf { it.isNotBlank() }
+            val usernameRef = existingUsername?.let { usernamesCol().document(it) }
+            val usernameSnap = usernameRef?.let { tx.get(it) }
+
+            if (usernameRef != null && usernameSnap != null &&
+                usernameSnap.exists() && usernameSnap.getString("uid") == uid
+            ) {
+                tx.delete(usernameRef)
+            }
+            if (dirSnap.exists()) {
+                tx.delete(dirRef)
+            }
+            if (userSnap.exists()) {
+                tx.delete(userRef)
+            }
+            null
+        }.await()
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(
+            VaultSyncException(
+                FirestoreErrorHandler.handle(e, FirestoreOperation.DELETE, "users/$uid"),
+                e
+            )
+        )
+    }
+
+    override suspend fun searchByEmail(
+        rawEmail: String,
+        excludeUid: String
+    ): Result<List<PublicUserProfile>> = try {
+        val normalizedEmail = EmailSearchHelper.normalizeEmail(rawEmail)
+        if (!EmailSearchHelper.isValidEmail(normalizedEmail)) {
+            Result.success(emptyList())
+        } else {
+            // Two single-field equalities use Firestore's automatic single-field index merge
+            // (zero composite index required) and satisfy allow list discovery rules.
+            val snaps = directoryCol()
+                .whereEqualTo("discoverabilityEnabled", true)
+                .whereEqualTo("normalizedEmail", normalizedEmail)
+                .limit(5)
+                .get()
+                .await()
+
+            val results = snaps.documents
+                .map { it.toPublicUserProfile() }
+                .filter { it.uid.isNotBlank() && it.uid != excludeUid && it.discoverabilityEnabled }
+                .distinctBy { it.uid }
+            Result.success(results)
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(
+            VaultSyncException(
+                FirestoreErrorHandler.handleWithDiagnostics(
+                    throwable = e,
+                    operation = FirestoreOperation.LIST,
+                    path = "user_directory",
+                    expectedUid = excludeUid,
+                    streamName = "directory_email_search"
+                ).userMessage,
+                e
+            )
+        )
+    }
+
     override suspend fun searchByDisplayName(
         query: String,
         excludeUid: String
     ): Result<List<PublicUserProfile>> = try {
-        val normalizedPrefix = PhoneNumberNormalizer.normalizeDisplayName(query)
-        if (normalizedPrefix.length < MIN_NAME_SEARCH_LENGTH) {
+        val trimmed = query.trim()
+        val normalizedQuery = PhoneNumberNormalizer.normalizeDisplayName(trimmed)
+        val normalizedEmailQuery = EmailSearchHelper.normalizeEmail(trimmed)
+        if (normalizedQuery.length < MIN_NAME_SEARCH_LENGTH && normalizedEmailQuery.length < MIN_NAME_SEARCH_LENGTH) {
             Result.success(emptyList())
         } else {
-            val upperBound = "$normalizedPrefix\uf8ff"
+            // Single-field equality query avoids requiring any composite index in Production Firestore
+            // and supports case-insensitive prefix + substring matching on display name or email.
             val snaps = directoryCol()
                 .whereEqualTo("discoverabilityEnabled", true)
-                .whereGreaterThanOrEqualTo("normalizedDisplayName", normalizedPrefix)
-                .whereLessThanOrEqualTo("normalizedDisplayName", upperBound)
-                .orderBy("normalizedDisplayName")
-                .limit(MAX_SEARCH_RESULTS)
+                .limit(MAX_DIRECTORY_SCAN)
                 .get()
                 .await()
 
-            val deduped = linkedMapOf<String, PublicUserProfile>()
-            snaps.documents.forEach { doc ->
-                val profile = doc.toPublicUserProfile()
-                if (profile.uid.isNotBlank() &&
-                    profile.uid != excludeUid &&
-                    profile.discoverabilityEnabled
-                ) {
-                    deduped[profile.uid] = profile
+            val matched = snaps.documents
+                .asSequence()
+                .map { it.toPublicUserProfile() }
+                .filter { profile ->
+                    profile.uid.isNotBlank() &&
+                        profile.uid != excludeUid &&
+                        profile.discoverabilityEnabled &&
+                        matchesDirectoryQuery(profile, trimmed, normalizedQuery, normalizedEmailQuery)
                 }
-            }
-            Result.success(deduped.values.toList())
+                .distinctBy { it.uid }
+                .sortedWith(
+                    compareByDescending<PublicUserProfile> {
+                        it.normalizedDisplayName.startsWith(normalizedQuery) ||
+                            it.normalizedEmail == normalizedEmailQuery
+                    }.thenBy { it.normalizedDisplayName }
+                )
+                .take(MAX_SEARCH_RESULTS.toInt())
+                .toList()
+
+            Result.success(matched)
         }
     } catch (e: CancellationException) {
         throw e
@@ -253,13 +714,28 @@ class FriendDiscoveryRepository(
         )
     }
 
-    override suspend fun searchByVerifiedPhone(e164Phone: String): PhoneLookupResult {
-        return phoneLookupService.lookupByVerifiedPhone(e164Phone)
+    private fun matchesDirectoryQuery(
+        profile: PublicUserProfile,
+        rawTrimmed: String,
+        normalizedNameQuery: String,
+        normalizedEmailQuery: String
+    ): Boolean {
+        val nameMatch = normalizedNameQuery.isNotBlank() && (
+            profile.normalizedDisplayName.contains(normalizedNameQuery) ||
+                profile.displayName.contains(rawTrimmed, ignoreCase = true)
+            )
+        val emailMatch = normalizedEmailQuery.isNotBlank() &&
+            profile.normalizedEmail.isNotBlank() &&
+            profile.normalizedEmail.contains(normalizedEmailQuery)
+        val usernameMatch = !profile.username.isNullOrBlank() &&
+            profile.username.contains(rawTrimmed.removePrefix("@"), ignoreCase = true)
+        return nameMatch || emailMatch || usernameMatch
     }
 
     companion object {
         const val MIN_NAME_SEARCH_LENGTH = 2
         const val MAX_SEARCH_RESULTS = 20L
+        const val MAX_DIRECTORY_SCAN = 150L
     }
 }
 
@@ -270,5 +746,8 @@ private fun DocumentSnapshot.toPublicUserProfile(): PublicUserProfile = PublicUs
     discoverabilityEnabled = getBoolean("discoverabilityEnabled") ?: false,
     phoneDiscoverabilityEnabled = getBoolean("phoneDiscoverabilityEnabled") ?: false,
     phoneVerified = getBoolean("phoneVerified") ?: false,
-    updatedAtMs = getLong("updatedAtMs") ?: 0L
+    updatedAtMs = getLong("updatedAtMs") ?: 0L,
+    username = getString("username"),
+    email = getString("email") ?: "",
+    normalizedEmail = getString("normalizedEmail") ?: EmailSearchHelper.normalizeEmail(getString("email"))
 )

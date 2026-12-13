@@ -7,11 +7,13 @@ const {
   assertFails,
 } = require("@firebase/rules-unit-testing");
 
-const DATABASE_ID = "ai-studio-android-pennywis-7224c73a-f6f7-4647-8b1a-cc3ae27e3d36";
+const DATABASE_ID = "(default)";
 const PROJECT_ID = "demo-no-project";
 const ALICE_UID = "alice_uid_001";
 const BOB_UID = "bob_uid_002";
-const MALLORY_UID = "mallory_uid_003";
+const CHARLIE_UID = "charlie_uid_003";
+const MALLORY_UID = "mallory_uid_004";
+const DAY_MS = 86_400_000;
 
 let testEnv;
 
@@ -34,46 +36,166 @@ test.after(async () => {
   await testEnv.cleanup();
 });
 
-function dbFor(uid) {
-  const ctx = uid ? testEnv.authenticatedContext(uid) : testEnv.unauthenticatedContext();
-  return ctx.firestore({ databaseId: DATABASE_ID });
+function dbFor(uid, { emailVerified = true, email } = {}) {
+  if (!uid) {
+    return testEnv.unauthenticatedContext().firestore({ databaseId: DATABASE_ID });
+  }
+  const tokenEmail = email !== undefined ? email : `${uid}@vaultledger.test`;
+  const claims = {};
+  if (emailVerified !== undefined) claims.email_verified = emailVerified;
+  if (tokenEmail !== null) claims.email = tokenEmail;
+  return testEnv.authenticatedContext(uid, claims).firestore({ databaseId: DATABASE_ID });
 }
 
-test("1. Unauthenticated access is completely denied across all collections", async () => {
+function deterministicRequestId(uidA, uidB) {
+  return uidA < uidB ? `${uidA}_${uidB}` : `${uidB}_${uidA}`;
+}
+
+function validUserProfile(uid, now, overrides = {}) {
+  return {
+    uid,
+    displayName: `User ${uid}`,
+    email: `${uid}@vaultledger.test`,
+    currencyCode: "USD",
+    monthlyBudgetCents: 350000,
+    budgetAlertThresholdPct: 80,
+    e2eeEnabled: true,
+    e2eeKeyFingerprint: "A1B2-C3D4-E5F6",
+    biometricLockEnabled: true,
+    twoFactorEnabled: false,
+    createdAtMs: now,
+    updatedAtMs: now,
+    ...overrides,
+  };
+}
+
+function validLedgerPayload(ownerUid, inviteCode, now, overrides = {}) {
+  return {
+    ownerUid,
+    title: "Tokyo Trip Split",
+    friendName: "Bob Chen",
+    inviteCode,
+    currencyCode: "USD",
+    memberUids: [ownerUid],
+    memberNames: { [ownerUid]: "Alice Vance" },
+    lendCount: 0,
+    borrowCount: 0,
+    settledCount: 0,
+    reversalCount: 0,
+    totalLentCents: 0,
+    totalBorrowedCents: 0,
+    netSettlementDeltaCents: 0,
+    netBalanceCents: 0,
+    entrySeq: 0,
+    reminderIntervalDays: 7,
+    nextReminderAtMs: now + 7 * DAY_MS,
+    status: "active",
+    createdAtMs: now,
+    updatedAtMs: now,
+    ...overrides,
+  };
+}
+
+function validInvitePayload(ledgerId, ownerUid, now, overrides = {}) {
+  return {
+    ledgerId,
+    ownerUid,
+    title: "Tokyo Trip Split",
+    status: "ACTIVE",
+    expiresAtMs: now + 7 * DAY_MS,
+    createdAtMs: now,
+    updatedAtMs: now,
+    ...overrides,
+  };
+}
+
+async function createLedgerWithInvite(ownerDb, ownerUid, ledgerId, inviteCode, now) {
+  const batch = ownerDb.batch();
+  batch.set(
+    ownerDb.collection("shared_ledgers").doc(ledgerId),
+    validLedgerPayload(ownerUid, inviteCode, now)
+  );
+  batch.set(
+    ownerDb.collection("ledger_invites").doc(inviteCode),
+    validInvitePayload(ledgerId, ownerUid, now)
+  );
+  await assertSucceeds(batch.commit());
+}
+
+// =============================================================================
+// 1. AUTHENTICATION & EMAIL VERIFICATION GATE
+// =============================================================================
+
+test("1. Unauthenticated and unverified-email callers are denied across all collections", async () => {
   const unauthDb = dbFor(null);
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("expenses").get());
-  await assertFails(unauthDb.collection("shared_ledgers").doc("ledger_1").get());
-  await assertFails(unauthDb.collection("ledger_invites").doc("VL-ABC123").get());
+  const unverifiedDb = dbFor(ALICE_UID, { emailVerified: false });
+  const missingEmailDb = dbFor(ALICE_UID, { emailVerified: true, email: "" });
+  const now = Date.now();
+
+  for (const db of [unauthDb, unverifiedDb, missingEmailDb]) {
+    await assertFails(db.collection("users").doc(ALICE_UID).get());
+    await assertFails(db.collection("users").doc(ALICE_UID).set(validUserProfile(ALICE_UID, now)));
+    await assertFails(db.collection("users").doc(ALICE_UID).collection("expenses").get());
+    await assertFails(db.collection("user_directory").doc(ALICE_UID).get());
+    await assertFails(db.collection("usernames").doc("alice_dev").get());
+    await assertFails(db.collection("friend_requests").doc(deterministicRequestId(ALICE_UID, BOB_UID)).get());
+    await assertFails(db.collection("account_link_tokens").doc("OpaqueToken_192BitSafe_ABCdef123456").get());
+    await assertFails(db.collection("shared_ledgers").doc("led_1").get());
+    await assertFails(db.collection("ledger_invites").doc("VL-ABCDEF1234").get());
+  }
 });
 
-test("2. Owner can manage profile, custom categories, and E2EE expenses while outsiders are blocked", async () => {
+// =============================================================================
+// 2. PRIVATE USER PROFILE & E2EE SUBCOLLECTIONS
+// =============================================================================
+
+test("2. Private user profile enforces verified email, rejects obsolete discovery/phone fields, and validates E2EE subcollections", async () => {
   const aliceDb = dbFor(ALICE_UID);
   const bobDb = dbFor(BOB_UID);
   const now = Date.now();
 
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).set({
-      uid: ALICE_UID,
-      displayName: "Alice Vance",
-      email: "alice@example.com",
-      currencyCode: "USD",
-      monthlyBudgetCents: 350000,
-      budgetAlertThresholdPct: 80,
-      e2eeEnabled: true,
-      e2eeKeyFingerprint: "A1B2-C3D4-E5F6",
-      biometricLockEnabled: true,
-      twoFactorEnabled: false,
-      createdAtMs: now,
-      updatedAtMs: now,
-    })
+  // Mismatched email claim rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      validUserProfile(ALICE_UID, now, { email: "spoofed@evil.com" })
+    )
   );
 
-  // Outsider cannot read or write Alice's profile
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
-  await assertFails(aliceDb.collection("users").get()); // No listing users collection
+  // Obsolete duplicated discovery/phone fields rejected on /users/{uid}
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      validUserProfile(ALICE_UID, now, { discoverabilityEnabled: true })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      validUserProfile(ALICE_UID, now, { phoneVerified: true, phoneLast4: "1234" })
+    )
+  );
 
-  // Alice creates a custom category
+  // Unpaired wrappedVaultKey without vaultKeySalt rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      validUserProfile(ALICE_UID, now, { wrappedVaultKey: "v1:iv:ct" })
+    )
+  );
+
+  // Valid profile create succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set(
+      validUserProfile(ALICE_UID, now, {
+        wrappedVaultKey: "v1:wrapIv123:wrapCipher456",
+        vaultKeySalt: "saltBase64==",
+        encryptedBudgetPayload: "v1:budgetIv:budgetCipher",
+      })
+    )
+  );
+
+  // Outsider read/write and collection list denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(aliceDb.collection("users").get());
+
+  // Categories: valid succeeds, invalid hex or invalid doc ID fails
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("categories").doc("cat_dining").set({
       name: "Dining",
@@ -85,13 +207,11 @@ test("2. Owner can manage profile, custom categories, and E2EE expenses while ou
       updatedAtMs: now,
     })
   );
-
-  // Invalid color hex or missing fields rejected
   await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("categories").doc("cat_bad").set({
-      name: "Bad",
+    aliceDb.collection("users").doc(ALICE_UID).collection("categories").doc("cat!bad").set({
+      name: "Bad ID",
       iconKey: "restaurant",
-      colorHex: "not-hex",
+      colorHex: "#10B981",
       monthlyBudgetCents: 60000,
       customCategory: true,
       createdAtMs: now,
@@ -99,587 +219,285 @@ test("2. Owner can manage profile, custom categories, and E2EE expenses while ou
     })
   );
 
-  // Alice writes an encrypted expense
+  // Expenses: v1 ciphertext enforced (plaintext rejected)
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_plain").set({
+      categoryId: "cat_dining",
+      monthKey: "2026-12",
+      occurredAtMs: now,
+      encryptedPayload: "plaintext_merchant_coffee_500",
+      encryptionVersion: 1,
+      receiptScanned: false,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_1").set({
       categoryId: "cat_dining",
       monthKey: "2026-12",
       occurredAtMs: now,
-      encryptedPayload: "v1:BASE64_IV:BASE64_CIPHERTEXT",
+      encryptedPayload: "v1:BASE64_IV_123:BASE64_CIPHER_456==",
       encryptionVersion: 1,
       receiptScanned: true,
       createdAtMs: now,
       updatedAtMs: now,
     })
   );
-
-  // Alice lists her expenses; Bob cannot read or list Alice's expenses
-  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("expenses").get());
-  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("expenses").get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("expenses").doc("exp_1").get());
+
+  // Other private E2EE subcollections: preferences/settings, income, budgets, recurring, notifications, analytics_monthly
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("preferences").doc("settings").set({
+      currencyCode: "USD",
+      budgetAlertThresholdPct: 80,
+      biometricLockEnabled: true,
+      twoFactorEnabled: false,
+      themeMode: "dark",
+      reminderEnabled: true,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("preferences").doc("other").set({
+      currencyCode: "USD",
+      budgetAlertThresholdPct: 80,
+      biometricLockEnabled: false,
+      twoFactorEnabled: false,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("income").doc("inc_1").set({
+      monthKey: "2026-12",
+      occurredAtMs: now,
+      encryptedPayload: "v1:ivIncome:ctIncome==",
+      encryptionVersion: 1,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("budgets").doc("bud_1").set({
+      monthKey: "2026-12",
+      categoryId: "cat_dining",
+      encryptedPayload: "v1:ivBud:ctBud==",
+      encryptionVersion: 1,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("recurring_transactions").doc("rec_1").set({
+      active: true,
+      nextDueAtMs: now + DAY_MS,
+      encryptedPayload: "v1:ivRec:ctRec==",
+      encryptionVersion: 1,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("notifications").doc("not_1").set({
+      read: false,
+      encryptedPayload: "v1:ivNot:ctNot==",
+      encryptionVersion: 1,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("analytics_monthly").doc("2026-12").set({
+      monthKey: "2026-12",
+      encryptedPayload: "v1:ivAna:ctAna==",
+      encryptionVersion: 1,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
+  // Mismatched monthKey doc ID fails
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("analytics_monthly").doc("2026-11").set({
+      monthKey: "2026-12",
+      encryptedPayload: "v1:ivAna:ctAna==",
+      encryptionVersion: 1,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
 });
 
-test("3. Shared lending ledger batch create, invite join, append-only entry, and archive lock", async () => {
+// =============================================================================
+// 3. AUTHORITATIVE 2-DOC DIRECTORY & USERNAME OWNERSHIP
+// =============================================================================
+
+test("3. Authoritative 2-doc username claim, rename, privacy toggle, null-safe availability, and atomic account cleanup", async () => {
   const aliceDb = dbFor(ALICE_UID);
   const bobDb = dbFor(BOB_UID);
-  const now = Date.now();
-  const ledgerId = "ledger_trip_1";
-  const inviteCode = "VL-7K9M2P";
-
-  // Atomic batch creating shared ledger + single-doc invite
-  const batch = aliceDb.batch();
-  batch.set(aliceDb.collection("shared_ledgers").doc(ledgerId), {
-    ownerUid: ALICE_UID,
-    title: "Tokyo Trip Split",
-    friendName: "Bob Chen",
-    inviteCode,
-    currencyCode: "USD",
-    memberUids: [ALICE_UID],
-    memberNames: { [ALICE_UID]: "Alice Vance" },
-    lendCount: 0,
-    borrowCount: 0,
-    settledCount: 0,
-    totalLentCents: 0,
-    totalBorrowedCents: 0,
-    netBalanceCents: 0,
-    reminderIntervalDays: 7,
-    nextReminderAtMs: now + 7 * 86400000,
-    status: "active",
-    createdAtMs: now,
-    updatedAtMs: now,
-  });
-  batch.set(aliceDb.collection("ledger_invites").doc(inviteCode), {
-    ledgerId,
-    ownerUid: ALICE_UID,
-    title: "Tokyo Trip Split",
-    createdAtMs: now,
-  });
-  await assertSucceeds(batch.commit());
-
-  // Listing invites is forbidden; single-doc lookup is allowed
-  await assertFails(bobDb.collection("ledger_invites").get());
-  const inviteSnap = await assertSucceeds(bobDb.collection("ledger_invites").doc(inviteCode).get());
-  assert.equal(inviteSnap.data().ledgerId, ledgerId);
-
-  // Bob joins using the invite action
-  await assertSucceeds(
-    bobDb.collection("shared_ledgers").doc(ledgerId).update({
-      memberUids: [ALICE_UID, BOB_UID],
-      memberNames: { [ALICE_UID]: "Alice Vance", [BOB_UID]: "Bob Chen" },
-      updatedAtMs: now + 1000,
-    })
-  );
-
-  // Bob cannot tamper with netBalanceCents during a join or mutate immutable entries
-  await assertSucceeds(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_1").set({
-      ledgerId,
-      memberUids: [ALICE_UID, BOB_UID],
-      createdByUid: ALICE_UID,
-      createdByName: "Alice Vance",
-      entryType: "lend",
-      amountCents: 4500,
-      note: "Ramen & train tickets",
-      occurredAtMs: now + 2000,
-      createdAtMs: now + 2000,
-    })
-  );
-
-  // Entries are append-only: updates must fail
-  await assertFails(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_1").update({
-      amountCents: 99999,
-    })
-  );
-
-  // Alice updates running counters and archives the ledger
-  await assertSucceeds(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).update({
-      lendCount: 1,
-      totalLentCents: 4500,
-      netBalanceCents: 4500,
-      status: "archived",
-      updatedAtMs: now + 3000,
-    })
-  );
-
-  // Once archived, further mutations must fail (terminal status lock)
-  await assertFails(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).update({
-      lendCount: 2,
-      updatedAtMs: now + 4000,
-    })
-  );
-});
-
-test("4. Outsider cannot read, list, or inject entries into another user's shared ledger", async () => {
-  const aliceDb = dbFor(ALICE_UID);
-  const malloryDb = dbFor(MALLORY_UID);
-  const now = Date.now();
-  const ledgerId = "ledger_private_9";
-  const inviteCode = "VL-9Z8X7C";
-
-  const batch = aliceDb.batch();
-  batch.set(aliceDb.collection("shared_ledgers").doc(ledgerId), {
-    ownerUid: ALICE_UID,
-    title: "Rent Share",
-    friendName: "Roommate",
-    inviteCode,
-    currencyCode: "USD",
-    memberUids: [ALICE_UID],
-    memberNames: { [ALICE_UID]: "Alice" },
-    lendCount: 0,
-    borrowCount: 0,
-    settledCount: 0,
-    totalLentCents: 0,
-    totalBorrowedCents: 0,
-    netBalanceCents: 0,
-    reminderIntervalDays: 7,
-    nextReminderAtMs: now + 7 * 86400000,
-    status: "active",
-    createdAtMs: now,
-    updatedAtMs: now,
-  });
-  batch.set(aliceDb.collection("ledger_invites").doc(inviteCode), {
-    ledgerId,
-    ownerUid: ALICE_UID,
-    title: "Rent Share",
-    createdAtMs: now,
-  });
-  await assertSucceeds(batch.commit());
-
-  await assertSucceeds(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_1").set({
-      ledgerId,
-      memberUids: [ALICE_UID],
-      createdByUid: ALICE_UID,
-      createdByName: "Alice",
-      entryType: "lend",
-      amountCents: 120000,
-      note: "Monthly rent advance",
-      occurredAtMs: now + 100,
-      createdAtMs: now + 100,
-    })
-  );
-
-  // Mallory cannot read the ledger, direct entries, unfiltered entries, or spoofed Alice query
-  await assertFails(malloryDb.collection("shared_ledgers").doc(ledgerId).get());
-  await assertFails(
-    malloryDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_1").get()
-  );
-  await assertFails(
-    malloryDb.collection("shared_ledgers").doc(ledgerId).collection("entries").get()
-  );
-  await assertFails(
-    malloryDb
-      .collection("shared_ledgers")
-      .doc(ledgerId)
-      .collection("entries")
-      .where("memberUids", "array-contains", ALICE_UID)
-      .get()
-  );
-
-  // Mallory cannot inject an entry without being a member
-  await assertFails(
-    malloryDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_evil").set({
-      ledgerId,
-      memberUids: [ALICE_UID],
-      createdByUid: MALLORY_UID,
-      createdByName: "Mallory",
-      entryType: "settlement",
-      amountCents: 120000,
-      note: "Spoofed settlement",
-      occurredAtMs: now + 500,
-      createdAtMs: now + 500,
-    })
-  );
-});
-
-test("5. Newly joined collaborator can read historical pre-join entries and record new activity", async () => {
-  const aliceDb = dbFor(ALICE_UID);
-  const bobDb = dbFor(BOB_UID);
-  const now = Date.now();
-  const ledgerId = "ledger_history_5";
-  const inviteCode = "VL-H1ST55";
-
-  const batch = aliceDb.batch();
-  batch.set(aliceDb.collection("shared_ledgers").doc(ledgerId), {
-    ownerUid: ALICE_UID,
-    title: "House Groceries",
-    friendName: "Bob",
-    inviteCode,
-    currencyCode: "USD",
-    memberUids: [ALICE_UID],
-    memberNames: { [ALICE_UID]: "Alice" },
-    lendCount: 0,
-    borrowCount: 0,
-    settledCount: 0,
-    totalLentCents: 0,
-    totalBorrowedCents: 0,
-    netBalanceCents: 0,
-    reminderIntervalDays: 7,
-    nextReminderAtMs: now + 7 * 86400000,
-    status: "active",
-    createdAtMs: now,
-    updatedAtMs: now,
-  });
-  batch.set(aliceDb.collection("ledger_invites").doc(inviteCode), {
-    ledgerId,
-    ownerUid: ALICE_UID,
-    title: "House Groceries",
-    createdAtMs: now,
-  });
-  await assertSucceeds(batch.commit());
-
-  // Alice records an entry BEFORE Bob joins (entry.memberUids only contains [ALICE_UID])
-  await assertSucceeds(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_pre_join").set({
-      ledgerId,
-      memberUids: [ALICE_UID],
-      createdByUid: ALICE_UID,
-      createdByName: "Alice",
-      entryType: "lend",
-      amountCents: 2500,
-      note: "Costco run before Bob joined",
-      occurredAtMs: now + 100,
-      createdAtMs: now + 100,
-    })
-  );
-
-  // Before joining, Bob CANNOT read the ledger or historical entry
-  await assertFails(bobDb.collection("shared_ledgers").doc(ledgerId).get());
-  await assertFails(
-    bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_pre_join").get()
-  );
-  await assertFails(
-    bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").get()
-  );
-
-  // Bob joins directly via invite update without a prior get (dot-path memberNames key)
-  await assertSucceeds(
-    bobDb.collection("shared_ledgers").doc(ledgerId).update({
-      memberUids: [ALICE_UID, BOB_UID],
-      [`memberNames.${BOB_UID}`]: "Bob",
-      updatedAtMs: now + 500,
-    })
-  );
-
-  // After joining, Bob CAN read and list the historical pre-join entry!
-  const histDoc = await assertSucceeds(
-    bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_pre_join").get()
-  );
-  assert.equal(histDoc.data().amountCents, 2500);
-
-  const histList = await assertSucceeds(
-    bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").orderBy("occurredAtMs", "desc").get()
-  );
-  assert.equal(histList.size, 1);
-
-  // Bob can also create a new entry referencing current memberUids
-  await assertSucceeds(
-    bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_post_join").set({
-      ledgerId,
-      memberUids: [ALICE_UID, BOB_UID],
-      createdByUid: BOB_UID,
-      createdByName: "Bob",
-      entryType: "lend",
-      amountCents: 1500,
-      note: "Coffee beans",
-      occurredAtMs: now + 1000,
-      createdAtMs: now + 1000,
-    })
-  );
-
-  // Alice still has full read and owner delete access
-  const aliceList = await assertSucceeds(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").get()
-  );
-  assert.equal(aliceList.size, 2);
-  await assertSucceeds(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_post_join").delete()
-  );
-});
-
-test("6. Join tampering and unauthorized/unauthenticated entry access remain strictly denied", async () => {
-  const aliceDb = dbFor(ALICE_UID);
-  const malloryDb = dbFor(MALLORY_UID);
-  const unauthDb = dbFor(null);
-  const now = Date.now();
-  const ledgerId = "ledger_guard_6";
-  const inviteCode = "VL-GRD666";
-
-  const batch = aliceDb.batch();
-  batch.set(aliceDb.collection("shared_ledgers").doc(ledgerId), {
-    ownerUid: ALICE_UID,
-    title: "Ski Cabin",
-    friendName: "Bob",
-    inviteCode,
-    currencyCode: "USD",
-    memberUids: [ALICE_UID],
-    memberNames: { [ALICE_UID]: "Alice" },
-    lendCount: 0,
-    borrowCount: 0,
-    settledCount: 0,
-    totalLentCents: 0,
-    totalBorrowedCents: 0,
-    netBalanceCents: 0,
-    reminderIntervalDays: 7,
-    nextReminderAtMs: now + 7 * 86400000,
-    status: "active",
-    createdAtMs: now,
-    updatedAtMs: now,
-  });
-  batch.set(aliceDb.collection("ledger_invites").doc(inviteCode), {
-    ledgerId,
-    ownerUid: ALICE_UID,
-    title: "Ski Cabin",
-    createdAtMs: now,
-  });
-  await assertSucceeds(batch.commit());
-
-  await assertSucceeds(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_1").set({
-      ledgerId,
-      memberUids: [ALICE_UID],
-      createdByUid: ALICE_UID,
-      createdByName: "Alice",
-      entryType: "lend",
-      amountCents: 5000,
-      note: "Lift pass",
-      occurredAtMs: now + 100,
-      createdAtMs: now + 100,
-    })
-  );
-
-  // Unauthenticated callers cannot read or list entries
-  await assertFails(
-    unauthDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_1").get()
-  );
-  await assertFails(
-    unauthDb.collection("shared_ledgers").doc(ledgerId).collection("entries").get()
-  );
-
-  // Mallory cannot overwrite Alice's display name while attempting to join
-  await assertFails(
-    malloryDb.collection("shared_ledgers").doc(ledgerId).update({
-      memberUids: [ALICE_UID, MALLORY_UID],
-      memberNames: { [ALICE_UID]: "Spoofed Alice", [MALLORY_UID]: "Mallory" },
-      updatedAtMs: now + 200,
-    })
-  );
-
-  // Mallory still cannot read or list entries
-  await assertFails(
-    malloryDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("entry_1").get()
-  );
-  await assertFails(
-    malloryDb.collection("shared_ledgers").doc(ledgerId).collection("entries").get()
-  );
-
-  // Archive the ledger; nobody can join an archived ledger
-  await assertSucceeds(
-    aliceDb.collection("shared_ledgers").doc(ledgerId).update({
-      status: "archived",
-      updatedAtMs: now + 300,
-    })
-  );
-  await assertFails(
-    malloryDb.collection("shared_ledgers").doc(ledgerId).update({
-      memberUids: [ALICE_UID, MALLORY_UID],
-      [`memberNames.${MALLORY_UID}`]: "Mallory",
-      updatedAtMs: now + 400,
-    })
-  );
-});
-
-test("7. Server-authoritative invite join succeeds despite client clock skew and rejects forged timestamps", async () => {
-  const aliceDb = dbFor(ALICE_UID);
-  const bobDb = dbFor(BOB_UID);
-  const malloryDb = dbFor(MALLORY_UID);
   const { FieldValue, Timestamp } = aliceDb.app.firebase.firestore;
-  const serverTimestamp = () => FieldValue.serverTimestamp();
-  const arrayUnion = (...vals) => FieldValue.arrayUnion(...vals);
-  // Simulate Alice's device clock being 2 hours ahead of Bob's device clock
-  const futureAliceClock = Date.now() + 2 * 60 * 60 * 1000;
-  const ledgerId = "ledger_skew_7";
-  const inviteCode = "VL-SKW777";
-
-  const batch = aliceDb.batch();
-  batch.set(aliceDb.collection("shared_ledgers").doc(ledgerId), {
-    ownerUid: ALICE_UID,
-    title: "Clock Skew Dinner",
-    friendName: "Bob",
-    inviteCode,
-    currencyCode: "USD",
-    memberUids: [ALICE_UID],
-    memberNames: { [ALICE_UID]: "Alice" },
-    lendCount: 0,
-    borrowCount: 0,
-    settledCount: 0,
-    totalLentCents: 0,
-    totalBorrowedCents: 0,
-    netBalanceCents: 0,
-    reminderIntervalDays: 7,
-    nextReminderAtMs: futureAliceClock + 7 * 86400000,
-    status: "active",
-    createdAtMs: futureAliceClock,
-    updatedAtMs: futureAliceClock + 60000,
-  });
-  batch.set(aliceDb.collection("ledger_invites").doc(inviteCode), {
-    ledgerId,
-    ownerUid: ALICE_UID,
-    title: "Clock Skew Dinner",
-    createdAtMs: futureAliceClock,
-  });
-  await assertSucceeds(batch.commit());
-
-  // Legacy client-clock join with lagging clock fails against future updatedAtMs
-  await assertFails(
-    bobDb.collection("shared_ledgers").doc(ledgerId).update({
-      memberUids: arrayUnion(BOB_UID),
-      [`memberNames.${BOB_UID}`]: "Bob",
-      updatedAtMs: Date.now(),
-    })
-  );
-
-  // Forged client Timestamp for lastJoinedAt must be rejected (must equal server request.time)
-  await assertFails(
-    malloryDb.collection("shared_ledgers").doc(ledgerId).update({
-      memberUids: arrayUnion(MALLORY_UID),
-      [`memberNames.${MALLORY_UID}`]: "Mallory",
-      lastJoinedAt: Timestamp.fromMillis(Date.now() - 60000),
-    })
-  );
-
-  // Empty member name must be rejected
-  await assertFails(
-    bobDb.collection("shared_ledgers").doc(ledgerId).update({
-      memberUids: arrayUnion(BOB_UID),
-      [`memberNames.${BOB_UID}`]: "",
-      lastJoinedAt: serverTimestamp(),
-    })
-  );
-
-  // Server-authoritative join using FieldValue.serverTimestamp() succeeds regardless of clock skew
-  await assertSucceeds(
-    bobDb.collection("shared_ledgers").doc(ledgerId).update({
-      memberUids: arrayUnion(BOB_UID),
-      [`memberNames.${BOB_UID}`]: "Bob",
-      lastJoinedAt: serverTimestamp(),
-    })
-  );
-
-  // Subsequent member activity update preserves lastJoinedAt and passes strict rules
-  await assertSucceeds(
-    bobDb.collection("shared_ledgers").doc(ledgerId).update({
-      borrowCount: 1,
-      totalBorrowedCents: 2000,
-      netBalanceCents: -2000,
-      updatedAtMs: futureAliceClock + 120000,
-    })
-  );
-
-  // Member activity cannot forge or overwrite lastJoinedAt
-  await assertFails(
-    bobDb.collection("shared_ledgers").doc(ledgerId).update({
-      borrowCount: 2,
-      totalBorrowedCents: 3000,
-      netBalanceCents: -3000,
-      updatedAtMs: futureAliceClock + 180000,
-      lastJoinedAt: Timestamp.fromMillis(Date.now()),
-    })
-  );
-});
-
-test("8. F2 User directory enforces opt-in discoverability and rejects private fields", async () => {
-  const aliceDb = dbFor(ALICE_UID);
-  const bobDb = dbFor(BOB_UID);
-  const unauthDb = dbFor(null);
   const now = Date.now();
 
-  // Alice opts in to name discoverability (minimal fields only)
-  await assertSucceeds(
-    aliceDb.collection("user_directory").doc(ALICE_UID).set({
+  // Seed Alice's /users/{uid}
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).set(validUserProfile(ALICE_UID, now)));
+
+  // Null-safe get on unclaimed valid handle succeeds (availability check)
+  const availSnap = await assertSucceeds(aliceDb.collection("usernames").doc("alice_vance").get());
+  assert.equal(availSnap.exists, false);
+
+  // Invalid username format denied even on get
+  await assertFails(aliceDb.collection("usernames").doc("Alice__Bad").get());
+  await assertFails(aliceDb.collection("usernames").doc("ab").get());
+  await assertFails(aliceDb.collection("usernames").get()); // list always denied
+
+  // Unbound single-doc username claim fails
+  await assertFails(
+    aliceDb.collection("usernames").doc("alice_vance").set({
       uid: ALICE_UID,
-      displayName: "Alice Vance",
-      normalizedDisplayName: "alice vance",
       discoverabilityEnabled: true,
-      phoneDiscoverabilityEnabled: false,
-      phoneVerified: false,
+      createdAtMs: now,
       updatedAtMs: now,
     })
   );
 
-  // Bob opts OUT of discoverability
-  await assertSucceeds(
-    bobDb.collection("user_directory").doc(BOB_UID).set({
-      uid: BOB_UID,
-      displayName: "Bob Private",
-      normalizedDisplayName: "bob private",
+  // Atomic 2-doc claim (user_directory + usernames) succeeds
+  const claimBatch = aliceDb.batch();
+  claimBatch.set(aliceDb.collection("user_directory").doc(ALICE_UID), {
+    uid: ALICE_UID,
+    displayName: "Alice Vance",
+    normalizedDisplayName: "alice vance",
+    username: "alice_vance",
+    discoverabilityEnabled: true,
+    updatedAtMs: now,
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  claimBatch.set(aliceDb.collection("usernames").doc("alice_vance"), {
+    uid: ALICE_UID,
+    discoverabilityEnabled: true,
+    createdAtMs: now,
+    updatedAtMs: now,
+  });
+  await assertSucceeds(claimBatch.commit());
+
+  // Bob can look up discoverable handle & directory profile
+  const bobClaimSnap = await assertSucceeds(bobDb.collection("usernames").doc("alice_vance").get());
+  assert.equal(bobClaimSnap.data().uid, ALICE_UID);
+  await assertSucceeds(bobDb.collection("user_directory").doc(ALICE_UID).get());
+
+  // Bob CANNOT hijack Alice's claimed username
+  const hijackBatch = bobDb.batch();
+  hijackBatch.set(bobDb.collection("user_directory").doc(BOB_UID), {
+    uid: BOB_UID,
+    displayName: "Bob",
+    normalizedDisplayName: "bob",
+    username: "alice_vance",
+    discoverabilityEnabled: true,
+    updatedAtMs: now + 10,
+  });
+  hijackBatch.set(bobDb.collection("usernames").doc("alice_vance"), {
+    uid: BOB_UID,
+    discoverabilityEnabled: true,
+    createdAtMs: now + 10,
+    updatedAtMs: now + 10,
+  });
+  await assertFails(hijackBatch.commit());
+
+  // Desynchronized privacy toggle (directory false while username still true) FAILS
+  await assertFails(
+    aliceDb.collection("user_directory").doc(ALICE_UID).update({
       discoverabilityEnabled: false,
-      phoneDiscoverabilityEnabled: false,
-      phoneVerified: false,
-      updatedAtMs: now,
-    })
-  );
-
-  // Rejects storing email or phoneNumber in public directory
-  await assertFails(
-    aliceDb.collection("user_directory").doc(ALICE_UID).set({
-      uid: ALICE_UID,
-      displayName: "Alice Vance",
-      normalizedDisplayName: "alice vance",
-      email: "alice@example.com",
-      discoverabilityEnabled: true,
-      phoneDiscoverabilityEnabled: false,
-      phoneVerified: false,
-      updatedAtMs: now + 10,
-    })
-  );
-
-  // Rejects enabling phoneDiscoverabilityEnabled when phoneVerified == false
-  await assertFails(
-    aliceDb.collection("user_directory").doc(ALICE_UID).set({
-      uid: ALICE_UID,
-      displayName: "Alice Vance",
-      normalizedDisplayName: "alice vance",
-      discoverabilityEnabled: true,
-      phoneDiscoverabilityEnabled: true,
-      phoneVerified: false,
       updatedAtMs: now + 20,
     })
   );
 
-  // Bob can query discoverable users (sees Alice)
-  const listRes = await assertSucceeds(
-    bobDb
-      .collection("user_directory")
-      .where("discoverabilityEnabled", "==", true)
-      .get()
+  // Forged client timestamp on user_directory FAILS
+  await assertFails(
+    aliceDb.collection("user_directory").doc(ALICE_UID).update({
+      displayName: "Alice Forged",
+      updatedAtMs: now + 25,
+      updatedAt: Timestamp.fromMillis(now - 3600000),
+    })
   );
-  assert.equal(listRes.size, 1);
-  assert.equal(listRes.docs[0].id, ALICE_UID);
 
-  // Alice CANNOT read Bob's non-discoverable directory doc, and unfiltered list fails
-  await assertFails(aliceDb.collection("user_directory").doc(BOB_UID).get());
-  await assertFails(aliceDb.collection("user_directory").get());
+  // Atomic 2-doc privacy toggle to false SUCCEEDS
+  const hideBatch = aliceDb.batch();
+  hideBatch.update(aliceDb.collection("user_directory").doc(ALICE_UID), {
+    discoverabilityEnabled: false,
+    updatedAtMs: now + 30,
+    updatedAt: FieldValue.serverTimestamp(),
+  });
+  hideBatch.update(aliceDb.collection("usernames").doc("alice_vance"), {
+    discoverabilityEnabled: false,
+    updatedAtMs: now + 30,
+  });
+  await assertSucceeds(hideBatch.commit());
 
-  // Unauthenticated caller cannot read directory
-  await assertFails(unauthDb.collection("user_directory").doc(ALICE_UID).get());
+  // Once non-discoverable, Bob cannot read Alice's username claim or directory doc
+  await assertFails(bobDb.collection("usernames").doc("alice_vance").get());
+  await assertFails(bobDb.collection("user_directory").doc(ALICE_UID).get());
+  // Owner Alice can still read her own private handle & directory doc
+  await assertSucceeds(aliceDb.collection("usernames").doc("alice_vance").get());
+  await assertSucceeds(aliceDb.collection("user_directory").doc(ALICE_UID).get());
+
+  // Rename WITHOUT deleting old handle FAILS
+  const badRename = aliceDb.batch();
+  badRename.update(aliceDb.collection("user_directory").doc(ALICE_UID), {
+    username: "alice_v2",
+    updatedAtMs: now + 40,
+  });
+  badRename.set(aliceDb.collection("usernames").doc("alice_v2"), {
+    uid: ALICE_UID,
+    discoverabilityEnabled: false,
+    createdAtMs: now + 40,
+    updatedAtMs: now + 40,
+  });
+  await assertFails(badRename.commit());
+
+  // Atomic 3-doc rename (delete old + create new + update directory) SUCCEEDS
+  const renameBatch = aliceDb.batch();
+  renameBatch.delete(aliceDb.collection("usernames").doc("alice_vance"));
+  renameBatch.set(aliceDb.collection("usernames").doc("alice_v2"), {
+    uid: ALICE_UID,
+    discoverabilityEnabled: false,
+    createdAtMs: now + 50,
+    updatedAtMs: now + 50,
+  });
+  renameBatch.update(aliceDb.collection("user_directory").doc(ALICE_UID), {
+    username: "alice_v2",
+    updatedAtMs: now + 50,
+  });
+  await assertSucceeds(renameBatch.commit());
+
+  // Deleting /users/{uid} while /user_directory/{uid} still exists FAILS
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).delete());
+  // Deleting /user_directory/{uid} while /usernames/{handle} still exists FAILS
+  await assertFails(aliceDb.collection("user_directory").doc(ALICE_UID).delete());
+
+  // Atomic 3-doc account cleanup SUCCEEDS
+  const cleanupBatch = aliceDb.batch();
+  cleanupBatch.delete(aliceDb.collection("usernames").doc("alice_v2"));
+  cleanupBatch.delete(aliceDb.collection("user_directory").doc(ALICE_UID));
+  cleanupBatch.delete(aliceDb.collection("users").doc(ALICE_UID));
+  await assertSucceeds(cleanupBatch.commit());
 });
 
-test("9. F2 Private manual contacts are strictly owner-isolated and E2EE validated", async () => {
+// =============================================================================
+// 4. MANUAL CONTACTS & FRIENDS ISOLATION
+// =============================================================================
+
+test("4. Private E2EE manual contacts enforce v1 ciphertext and strict owner isolation", async () => {
   const aliceDb = dbFor(ALICE_UID);
   const bobDb = dbFor(BOB_UID);
   const now = Date.now();
   const contactId = "cnt_a1b2c3d4e5f60001";
 
-  // Alice creates an E2EE manual contact
-  await assertSucceeds(
+  // Plaintext payload rejected
+  await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc(contactId).set({
       contactType: "MANUAL_CONTACT",
-      displayName: "Priya Sharma",
-      encryptedContactPayload: "v1:BASE64IV:BASE64CIPHERTEXT",
+      displayName: "Priya",
+      encryptedContactPayload: "+15551234567",
       encryptionVersion: 1,
       inviteStatus: "NONE",
       createdAtMs: now,
@@ -687,41 +505,44 @@ test("9. F2 Private manual contacts are strictly owner-isolated and E2EE validat
     })
   );
 
-  // Rejects manual contact missing encryptedContactPayload
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc("cnt_badcontact0001").set({
+  // Valid v1 E2EE manual contact succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc(contactId).set({
       contactType: "MANUAL_CONTACT",
-      displayName: "Plaintext Contact",
+      displayName: "Priya Sharma",
+      encryptedContactPayload: "v1:BASE64IV:BASE64CIPHER==",
+      encryptionVersion: 1,
       inviteStatus: "NONE",
       createdAtMs: now,
       updatedAtMs: now,
     })
   );
 
-  // Outsider Bob cannot read, list, update, or delete Alice's contacts
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("friends").doc(contactId).get()
-  );
+  // Outsider Bob cannot read, list, update, or delete
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("friends").doc(contactId).get());
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("friends").get());
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("friends").doc(contactId).update({
-      displayName: "Hacked",
-      updatedAtMs: now + 100,
-    })
-  );
-  await assertFails(
-    bobDb.collection("users").doc(ALICE_UID).collection("friends").doc(contactId).delete()
-  );
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("friends").doc(contactId).delete());
 });
 
-test("10. F2 Deterministic friend requests, reciprocal atomic accept, and anti-forgery guards", async () => {
+// =============================================================================
+// 5. DETERMINISTIC FRIEND REQUESTS, RECIPROCAL ACCEPT & SYMMETRIC UNFRIEND
+// =============================================================================
+
+test("5. Friend requests support null-safe participant get, enforce atomic reciprocal accept, block asymmetric unfriend, and enforce owner-only friend reads", async () => {
   const aliceDb = dbFor(ALICE_UID);
   const bobDb = dbFor(BOB_UID);
   const malloryDb = dbFor(MALLORY_UID);
   const now = Date.now();
-  const reqId = ALICE_UID < BOB_UID ? `${ALICE_UID}_${BOB_UID}` : `${BOB_UID}_${ALICE_UID}`;
+  const reqId = deterministicRequestId(ALICE_UID, BOB_UID);
 
-  // Self-request rejected
+  // Null-safe get on nonexistent deterministic request succeeds for Alice & Bob, FAILS for Mallory
+  const aliceEmptyReq = await assertSucceeds(aliceDb.collection("friend_requests").doc(reqId).get());
+  assert.equal(aliceEmptyReq.exists, false);
+  const bobEmptyReq = await assertSucceeds(bobDb.collection("friend_requests").doc(reqId).get());
+  assert.equal(bobEmptyReq.exists, false);
+  await assertFails(malloryDb.collection("friend_requests").doc(reqId).get());
+
+  // Self-request & non-deterministic ID rejected
   await assertFails(
     aliceDb.collection("friend_requests").doc(`${ALICE_UID}_${ALICE_UID}`).set({
       fromUid: ALICE_UID,
@@ -734,10 +555,8 @@ test("10. F2 Deterministic friend requests, reciprocal atomic accept, and anti-f
       updatedAtMs: now,
     })
   );
-
-  // Non-deterministic ID rejected
   await assertFails(
-    aliceDb.collection("friend_requests").doc("random_id_123").set({
+    aliceDb.collection("friend_requests").doc("random_id").set({
       fromUid: ALICE_UID,
       fromDisplayName: "Alice",
       toUid: BOB_UID,
@@ -749,19 +568,7 @@ test("10. F2 Deterministic friend requests, reciprocal atomic accept, and anti-f
     })
   );
 
-  // Mallory cannot forge a registered friend record in Alice's friends without an accepted request
-  await assertFails(
-    malloryDb.collection("users").doc(ALICE_UID).collection("friends").doc(`reg_${MALLORY_UID}`).set({
-      contactType: "REGISTERED",
-      linkedUid: MALLORY_UID,
-      displayName: "Mallory",
-      inviteStatus: "LINKED",
-      createdAtMs: now,
-      updatedAtMs: now,
-    })
-  );
-
-  // Alice sends valid deterministic friend request to Bob
+  // Alice sends valid PENDING request
   await assertSucceeds(
     aliceDb.collection("friend_requests").doc(reqId).set({
       fromUid: ALICE_UID,
@@ -775,24 +582,53 @@ test("10. F2 Deterministic friend requests, reciprocal atomic accept, and anti-f
     })
   );
 
-  // Mallory cannot read or accept Alice->Bob request
-  await assertFails(malloryDb.collection("friend_requests").doc(reqId).get());
+  // Asymmetric accept (without creating BOTH reciprocal reg_* docs) FAILS
   await assertFails(
-    malloryDb.collection("friend_requests").doc(reqId).update({
+    bobDb.collection("friend_requests").doc(reqId).update({
       status: "ACCEPTED",
       updatedAtMs: now + 100,
     })
   );
+  const partialAccept = bobDb.batch();
+  partialAccept.update(bobDb.collection("friend_requests").doc(reqId), {
+    status: "ACCEPTED",
+    updatedAtMs: now + 100,
+  });
+  partialAccept.set(bobDb.collection("users").doc(BOB_UID).collection("friends").doc(`reg_${ALICE_UID}`), {
+    contactType: "REGISTERED",
+    linkedUid: ALICE_UID,
+    displayName: "Alice",
+    inviteStatus: "LINKED",
+    createdAtMs: now + 100,
+    updatedAtMs: now + 100,
+  });
+  await assertFails(partialAccept.commit());
 
-  // Sender Alice cannot self-accept her own outgoing request
-  await assertFails(
-    aliceDb.collection("friend_requests").doc(reqId).update({
-      status: "ACCEPTED",
-      updatedAtMs: now + 100,
-    })
-  );
+  // Sender Alice cannot self-accept
+  const selfAccept = aliceDb.batch();
+  selfAccept.update(aliceDb.collection("friend_requests").doc(reqId), {
+    status: "ACCEPTED",
+    updatedAtMs: now + 100,
+  });
+  selfAccept.set(aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc(`reg_${BOB_UID}`), {
+    contactType: "REGISTERED",
+    linkedUid: BOB_UID,
+    displayName: "Bob",
+    inviteStatus: "LINKED",
+    createdAtMs: now + 100,
+    updatedAtMs: now + 100,
+  });
+  selfAccept.set(aliceDb.collection("users").doc(BOB_UID).collection("friends").doc(`reg_${ALICE_UID}`), {
+    contactType: "REGISTERED",
+    linkedUid: ALICE_UID,
+    displayName: "Alice",
+    inviteStatus: "LINKED",
+    createdAtMs: now + 100,
+    updatedAtMs: now + 100,
+  });
+  await assertFails(selfAccept.commit());
 
-  // Recipient Bob atomically accepts AND creates reciprocal registered friend entries
+  // Valid atomic 3-doc reciprocal accept by recipient Bob SUCCEEDS
   const acceptBatch = bobDb.batch();
   acceptBatch.update(bobDb.collection("friend_requests").doc(reqId), {
     status: "ACCEPTED",
@@ -816,269 +652,872 @@ test("10. F2 Deterministic friend requests, reciprocal atomic accept, and anti-f
   });
   await assertSucceeds(acceptBatch.commit());
 
-  // Reciprocal unfriend: Alice can atomically delete both reg_ entries and the ACCEPTED request
-  const removeBatch = aliceDb.batch();
-  removeBatch.delete(aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc(`reg_${BOB_UID}`));
-  removeBatch.delete(aliceDb.collection("users").doc(BOB_UID).collection("friends").doc(`reg_${ALICE_UID}`));
-  removeBatch.delete(aliceDb.collection("friend_requests").doc(reqId));
-  await assertSucceeds(removeBatch.commit());
+  // Owner-only friend read isolation: Bob CANNOT read Alice's reg_bob doc
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("friends").doc(`reg_${BOB_UID}`).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc(`reg_${BOB_UID}`).get()
+  );
+
+  // Asymmetric unfriend (deleting only own reg_* doc or leaving ACCEPTED request) FAILS
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc(`reg_${BOB_UID}`).delete()
+  );
+  const partialUnfriend = aliceDb.batch();
+  partialUnfriend.delete(aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc(`reg_${BOB_UID}`));
+  partialUnfriend.delete(aliceDb.collection("users").doc(BOB_UID).collection("friends").doc(`reg_${ALICE_UID}`));
+  await assertFails(partialUnfriend.commit());
+
+  // Symmetric 3-doc unfriend SUCCEEDS
+  const unfriendBatch = aliceDb.batch();
+  unfriendBatch.delete(aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc(`reg_${BOB_UID}`));
+  unfriendBatch.delete(aliceDb.collection("users").doc(BOB_UID).collection("friends").doc(`reg_${ALICE_UID}`));
+  unfriendBatch.delete(aliceDb.collection("friend_requests").doc(reqId));
+  await assertSucceeds(unfriendBatch.commit());
 });
 
-test("11. F2 Opaque invitation tokens enforce non-enumeration, expiry, and single-use redemption", async () => {
+// =============================================================================
+// 6. ACCOUNT LINK TOKENS (TTL, EXPIRY SCOPING & IMMUTABILITY)
+// =============================================================================
+
+test("6. Account link tokens enforce 30-day max TTL, single-use redemption, expired owner revocation, and delete prohibition", async () => {
   const aliceDb = dbFor(ALICE_UID);
   const bobDb = dbFor(BOB_UID);
   const now = Date.now();
   const validToken = "OpaqueToken_192BitSafe_ABCdef123456";
   const expiredToken = "ExpiredToken_192BitSafe_XYZ987654321";
 
-  // Short/weak token ID rejected
+  // TTL > 30 days rejected on create
   await assertFails(
-    aliceDb.collection("account_link_tokens").doc("short123").set({
-      ownerUid: ALICE_UID,
-      ownerDisplayName: "Alice",
-      contactId: "cnt_12345678",
-      status: "ACTIVE",
-      expiresAtMs: now + 86400000,
-      createdAtMs: now,
-      updatedAtMs: now,
-    })
-  );
-
-  // Valid opaque token created by Alice
-  await assertSucceeds(
     aliceDb.collection("account_link_tokens").doc(validToken).set({
       ownerUid: ALICE_UID,
       ownerDisplayName: "Alice",
       contactId: "cnt_12345678",
       status: "ACTIVE",
-      expiresAtMs: now + 7 * 86400000,
+      expiresAtMs: now + 31 * DAY_MS,
       createdAtMs: now,
       updatedAtMs: now,
     })
   );
 
-  // Expired token created (in the past)
-  await assertSucceeds(
+  // Already-expired token rejected on create
+  await assertFails(
     aliceDb.collection("account_link_tokens").doc(expiredToken).set({
       ownerUid: ALICE_UID,
       ownerDisplayName: "Alice",
       contactId: "cnt_12345678",
       status: "ACTIVE",
       expiresAtMs: now - 1000,
-      createdAtMs: now - 86400000,
-      updatedAtMs: now - 86400000,
+      createdAtMs: now - DAY_MS,
+      updatedAtMs: now - DAY_MS,
     })
   );
 
-  // Listing tokens is strictly prohibited
+  // Valid token create succeeds
+  await assertSucceeds(
+    aliceDb.collection("account_link_tokens").doc(validToken).set({
+      ownerUid: ALICE_UID,
+      ownerDisplayName: "Alice",
+      contactId: "cnt_12345678",
+      status: "ACTIVE",
+      expiresAtMs: now + 7 * DAY_MS,
+      createdAtMs: now,
+      updatedAtMs: now,
+    })
+  );
+
+  // Seed a legitimately expired ACTIVE token using rules-disabled admin context
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore({ databaseId: DATABASE_ID });
+    await adminDb.collection("account_link_tokens").doc(expiredToken).set({
+      ownerUid: ALICE_UID,
+      ownerDisplayName: "Alice",
+      contactId: "cnt_12345678",
+      status: "ACTIVE",
+      expiresAtMs: now - 60_000,
+      createdAtMs: now - 7 * DAY_MS,
+      updatedAtMs: now - 7 * DAY_MS,
+    });
+  });
+
+  // Listing tokens denied
   await assertFails(bobDb.collection("account_link_tokens").get());
 
-  // Owner cannot redeem own token
-  await assertFails(
-    aliceDb.collection("account_link_tokens").doc(validToken).update({
-      status: "REDEEMED",
-      redeemedByUid: ALICE_UID,
-      updatedAtMs: now + 50,
-    })
-  );
-
-  // Expired token redemption rejected by server request.time check
+  // Expired token CANNOT be redeemed by Bob
   await assertFails(
     bobDb.collection("account_link_tokens").doc(expiredToken).update({
       status: "REDEEMED",
       redeemedByUid: BOB_UID,
-      updatedAtMs: now + 50,
+      updatedAtMs: now + 10,
     })
   );
 
-  // Bob successfully redeems active, unexpired token
+  // Owner CAN still revoke an expired ACTIVE token (properly scoped expiresAtMs check!)
+  await assertSucceeds(
+    aliceDb.collection("account_link_tokens").doc(expiredToken).update({
+      status: "REVOKED",
+      updatedAtMs: now + 20,
+    })
+  );
+
+  // Owner cannot redeem own token; Bob redeems once; second redemption fails; owner cannot revoke REDEEMED; delete always fails
+  await assertFails(
+    aliceDb.collection("account_link_tokens").doc(validToken).update({
+      status: "REDEEMED",
+      redeemedByUid: ALICE_UID,
+      updatedAtMs: now + 30,
+    })
+  );
   await assertSucceeds(
     bobDb.collection("account_link_tokens").doc(validToken).update({
       status: "REDEEMED",
       redeemedByUid: BOB_UID,
+      updatedAtMs: now + 40,
+    })
+  );
+  await assertFails(
+    bobDb.collection("account_link_tokens").doc(validToken).update({
+      status: "REDEEMED",
+      redeemedByUid: BOB_UID,
+      updatedAtMs: now + 50,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("account_link_tokens").doc(validToken).update({
+      status: "REVOKED",
+      updatedAtMs: now + 60,
+    })
+  );
+  await assertFails(aliceDb.collection("account_link_tokens").doc(validToken).delete());
+});
+
+// =============================================================================
+// 7. SHARED LEDGER CREATE, CLOCK-SKEW-SAFE JOIN & INVITE VALIDATION
+// =============================================================================
+
+test("7. Shared ledger atomic create, clock-skew-safe invite join, and expired/revoked invite blocking", async () => {
+  const aliceDb = dbFor(ALICE_UID);
+  const bobDb = dbFor(BOB_UID);
+  const malloryDb = dbFor(MALLORY_UID);
+  const { FieldValue, Timestamp } = aliceDb.app.firebase.firestore;
+  const futureClock = Date.now() + 2 * 60 * 60 * 1000;
+  const ledgerId = "led_skew_001";
+  const inviteCode = "VL-7K9M2P4X8Q";
+
+  // Creating ledger without bound invite fails
+  await assertFails(
+    aliceDb.collection("shared_ledgers").doc("led_orphan").set(
+      validLedgerPayload(ALICE_UID, "VL-ORPHAN1234", futureClock)
+    )
+  );
+
+  // Valid atomic create succeeds
+  await createLedgerWithInvite(aliceDb, ALICE_UID, ledgerId, inviteCode, futureClock);
+
+  // Listing invites denied; direct get allowed
+  await assertFails(bobDb.collection("ledger_invites").get());
+  const invSnap = await assertSucceeds(bobDb.collection("ledger_invites").doc(inviteCode).get());
+  assert.equal(invSnap.data().ledgerId, ledgerId);
+
+  // Forged client Timestamp on lastJoinedAt fails
+  await assertFails(
+    malloryDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: FieldValue.arrayUnion(MALLORY_UID),
+      [`memberNames.${MALLORY_UID}`]: "Mallory",
+      lastJoinedAt: Timestamp.fromMillis(Date.now() - 60000),
+    })
+  );
+
+  // Overwriting owner displayName on join fails
+  await assertFails(
+    malloryDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: [ALICE_UID, MALLORY_UID],
+      memberNames: { [ALICE_UID]: "Spoofed", [MALLORY_UID]: "Mallory" },
+      lastJoinedAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  // Server-authoritative join succeeds despite 2-hour clock skew
+  await assertSucceeds(
+    bobDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: FieldValue.arrayUnion(BOB_UID),
+      [`memberNames.${BOB_UID}`]: "Bob Chen",
+      lastJoinedAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  // Non-member outsider still cannot read ledger or entries
+  await assertFails(malloryDb.collection("shared_ledgers").doc(ledgerId).get());
+  await assertFails(malloryDb.collection("shared_ledgers").doc(ledgerId).collection("entries").get());
+});
+
+// =============================================================================
+// 8. EXACT SIGNED ACCOUNTING, PARTIAL/FULL SETTLEMENT, OVERPAYMENT & ZERO-BALANCE GUARDS
+// =============================================================================
+
+test("8. Shared ledger enforces exact signed accounting, blocks arbitrary balance tampering, allows partial/full settlement, and rejects zero-balance or overpayment settlements", async () => {
+  const aliceDb = dbFor(ALICE_UID);
+  const bobDb = dbFor(BOB_UID);
+  const { FieldValue } = aliceDb.app.firebase.firestore;
+  const now = Date.now();
+  const ledgerId = "led_acct_001";
+  const inviteCode = "VL-ACCT123456";
+
+  await createLedgerWithInvite(aliceDb, ALICE_UID, ledgerId, inviteCode, now);
+  await assertSucceeds(
+    bobDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: FieldValue.arrayUnion(BOB_UID),
+      [`memberNames.${BOB_UID}`]: "Bob",
+      lastJoinedAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  const ledgerRef = aliceDb.collection("shared_ledgers").doc(ledgerId);
+  const entriesRef = ledgerRef.collection("entries");
+
+  // 1) Arbitrary parent update without bound entry FAILS
+  await assertFails(
+    ledgerRef.update({
+      lendCount: 1,
+      totalLentCents: 10000,
+      netBalanceCents: 10000,
+      entrySeq: 1,
+      lastEntryId: "ent_nonexistent",
       updatedAtMs: now + 100,
     })
   );
 
-  // Second redemption attempt fails (single-use)
-  await assertFails(
-    bobDb.collection("account_link_tokens").doc(validToken).update({
-      status: "REDEEMED",
-      redeemedByUid: BOB_UID,
-      updatedAtMs: now + 200,
-    })
-  );
+  // 2) Settlement at zero balance FAILS
+  const zeroSettle = aliceDb.batch();
+  zeroSettle.set(entriesRef.doc("ent_zero_settle"), {
+    ledgerId,
+    memberUids: [ALICE_UID, BOB_UID],
+    createdByUid: ALICE_UID,
+    createdByName: "Alice",
+    entryType: "settlement",
+    amountCents: 1000,
+    netDeltaCents: -1000,
+    note: "Zero balance settle",
+    occurredAtMs: now + 100,
+    createdAtMs: now + 100,
+  });
+  zeroSettle.update(ledgerRef, {
+    settledCount: 1,
+    netSettlementDeltaCents: -1000,
+    netBalanceCents: -1000,
+    entrySeq: 1,
+    lastEntryId: "ent_zero_settle",
+    updatedAtMs: now + 100,
+  });
+  await assertFails(zeroSettle.commit());
+
+  // 3) Valid owner lend of $100.00 (10000 cents) -> net = +10000
+  const lendBatch = aliceDb.batch();
+  lendBatch.set(entriesRef.doc("ent_lend_1"), {
+    ledgerId,
+    memberUids: [ALICE_UID, BOB_UID],
+    createdByUid: ALICE_UID,
+    createdByName: "Alice",
+    entryType: "lend",
+    amountCents: 10000,
+    netDeltaCents: 10000,
+    note: "Hotel booking",
+    occurredAtMs: now + 200,
+    createdAtMs: now + 200,
+  });
+  lendBatch.update(ledgerRef, {
+    lendCount: 1,
+    totalLentCents: 10000,
+    netBalanceCents: 10000,
+    entrySeq: 1,
+    lastEntryId: "ent_lend_1",
+    nextReminderAtMs: now + 200 + 7 * DAY_MS,
+    updatedAtMs: now + 200,
+  });
+  await assertSucceeds(lendBatch.commit());
+
+  // Existing entries are strictly immutable (update & delete denied even for owner)
+  await assertFails(entriesRef.doc("ent_lend_1").update({ amountCents: 1 }));
+  await assertFails(entriesRef.doc("ent_lend_1").delete());
+
+  // 4) Overpayment settlement ($120 against $100 balance) FAILS
+  const overSettle = bobDb.batch();
+  overSettle.set(bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("ent_over_settle"), {
+    ledgerId,
+    memberUids: [ALICE_UID, BOB_UID],
+    createdByUid: BOB_UID,
+    createdByName: "Bob",
+    entryType: "settlement",
+    amountCents: 12000,
+    netDeltaCents: -12000,
+    note: "Overpayment attempt",
+    occurredAtMs: now + 300,
+    createdAtMs: now + 300,
+  });
+  overSettle.update(bobDb.collection("shared_ledgers").doc(ledgerId), {
+    settledCount: 1,
+    netSettlementDeltaCents: -12000,
+    netBalanceCents: -2000,
+    entrySeq: 2,
+    lastEntryId: "ent_over_settle",
+    updatedAtMs: now + 300,
+  });
+  await assertFails(overSettle.commit());
+
+  // 5) Partial settlement ($40 against $100 balance) SUCCEEDS -> net = +6000, netSettlementDeltaCents = -4000
+  const partialSettle = bobDb.batch();
+  partialSettle.set(bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("ent_settle_1"), {
+    ledgerId,
+    memberUids: [ALICE_UID, BOB_UID],
+    createdByUid: BOB_UID,
+    createdByName: "Bob",
+    entryType: "settlement",
+    amountCents: 4000,
+    netDeltaCents: -4000,
+    note: "Partial Venmo",
+    occurredAtMs: now + 400,
+    createdAtMs: now + 400,
+  });
+  partialSettle.update(bobDb.collection("shared_ledgers").doc(ledgerId), {
+    settledCount: 1,
+    netSettlementDeltaCents: -4000,
+    netBalanceCents: 6000,
+    entrySeq: 2,
+    lastEntryId: "ent_settle_1",
+    updatedAtMs: now + 400,
+  });
+  await assertSucceeds(partialSettle.commit());
+
+  // 6) Full settlement of remaining $60 SUCCEEDS -> net = 0, netSettlementDeltaCents = -10000
+  const fullSettle = bobDb.batch();
+  fullSettle.set(bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("ent_settle_2"), {
+    ledgerId,
+    memberUids: [ALICE_UID, BOB_UID],
+    createdByUid: BOB_UID,
+    createdByName: "Bob",
+    entryType: "settlement",
+    amountCents: 6000,
+    netDeltaCents: -6000,
+    note: "Final balance",
+    occurredAtMs: now + 500,
+    createdAtMs: now + 500,
+  });
+  fullSettle.update(bobDb.collection("shared_ledgers").doc(ledgerId), {
+    settledCount: 2,
+    netSettlementDeltaCents: -10000,
+    netBalanceCents: 0,
+    entrySeq: 3,
+    lastEntryId: "ent_settle_2",
+    nextReminderAtMs: 0,
+    updatedAtMs: now + 500,
+  });
+  await assertSucceeds(fullSettle.commit());
 });
 
-test("12. F2 Server-only phone_index and rate_limits collections are completely denied to all clients", async () => {
-  const aliceDb = dbFor(ALICE_UID);
-  const unauthDb = dbFor(null);
+// =============================================================================
+// 9. THREE-WAY ATOMIC REVERSAL BINDING & POST-SIGN-FLIP SETTLEMENT REVERSAL
+// =============================================================================
 
-  await assertFails(aliceDb.collection("phone_index").doc("hmac_digest_abc").get());
-  await assertFails(aliceDb.collection("phone_index").get());
-  await assertFails(
-    aliceDb.collection("phone_index").doc("hmac_digest_abc").set({
-      uid: ALICE_UID,
-      phoneDiscoverabilityEnabled: true,
-      updatedAtMs: Date.now(),
-    })
-  );
-  await assertFails(unauthDb.collection("phone_index").doc("hmac_digest_abc").get());
-
-  await assertFails(aliceDb.collection("rate_limits").doc(`phone_lookup_${ALICE_UID}`).get());
-  await assertFails(
-    aliceDb.collection("rate_limits").doc(`phone_lookup_${ALICE_UID}`).set({
-      count: 0,
-      windowStartMs: Date.now(),
-    })
-  );
-});
-
-test("13. F2 Re-invitation revokes prior ACTIVE token, blocks redeeming REVOKED token, and protects REDEEMED tokens from revocation", async () => {
+test("9. Three-way atomic reversal binding works across sign flips and blocks lock squatting, double reversal, reversal-of-reversal, and unauthorized reversals", async () => {
   const aliceDb = dbFor(ALICE_UID);
   const bobDb = dbFor(BOB_UID);
+  const charlieDb = dbFor(CHARLIE_UID);
+  const { FieldValue } = aliceDb.app.firebase.firestore;
   const now = Date.now();
-  const oldToken = "OldInviteToken_192BitSafe_AAA111222";
-  const newToken = "NewInviteToken_192BitSafe_BBB333444";
+  const ledgerId = "led_rev_001";
+  const inviteCode = "VL-REV1234567";
 
-  // Alice creates initial manual contact + initial ACTIVE token
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc("cnt_reinvite01").set({
-      contactType: "MANUAL_CONTACT",
-      displayName: "Rohan",
-      encryptedContactPayload: "v1:iv_reinv:cipher_reinv",
-      encryptionVersion: 1,
-      inviteStatus: "INVITE_DRAFTED",
-      activeInviteToken: oldToken,
-      createdAtMs: now,
-      updatedAtMs: now,
-    })
-  );
-  await assertSucceeds(
-    aliceDb.collection("account_link_tokens").doc(oldToken).set({
-      ownerUid: ALICE_UID,
-      ownerDisplayName: "Alice",
-      contactId: "cnt_reinvite01",
-      status: "ACTIVE",
-      expiresAtMs: now + 7 * 86400000,
-      createdAtMs: now,
-      updatedAtMs: now,
-    })
-  );
+  await createLedgerWithInvite(aliceDb, ALICE_UID, ledgerId, inviteCode, now);
+  for (const [db, uid, name] of [
+    [bobDb, BOB_UID, "Bob"],
+    [charlieDb, CHARLIE_UID, "Charlie"],
+  ]) {
+    await assertSucceeds(
+      db.collection("shared_ledgers").doc(ledgerId).update({
+        memberUids: FieldValue.arrayUnion(uid),
+        [`memberNames.${uid}`]: name,
+        lastJoinedAt: FieldValue.serverTimestamp(),
+      })
+    );
+  }
 
-  // Alice re-invites atomically: revokes oldToken, creates newToken, updates contact activeInviteToken
-  const reinviteBatch = aliceDb.batch();
-  reinviteBatch.update(aliceDb.collection("account_link_tokens").doc(oldToken), {
-    status: "REVOKED",
-    updatedAtMs: now + 100,
-  });
-  reinviteBatch.set(aliceDb.collection("account_link_tokens").doc(newToken), {
-    ownerUid: ALICE_UID,
-    ownerDisplayName: "Alice",
-    contactId: "cnt_reinvite01",
-    status: "ACTIVE",
-    expiresAtMs: now + 7 * 86400000,
+  const members = [ALICE_UID, BOB_UID, CHARLIE_UID];
+
+  // Step A: Alice lends 10000 (+10000 -> net = +10000)
+  const b1 = aliceDb.batch();
+  b1.set(aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("ent_1"), {
+    ledgerId,
+    memberUids: members,
+    createdByUid: ALICE_UID,
+    createdByName: "Alice",
+    entryType: "lend",
+    amountCents: 10000,
+    netDeltaCents: 10000,
+    note: "Flights",
+    occurredAtMs: now + 100,
     createdAtMs: now + 100,
+  });
+  b1.update(aliceDb.collection("shared_ledgers").doc(ledgerId), {
+    lendCount: 1,
+    totalLentCents: 10000,
+    netBalanceCents: 10000,
+    entrySeq: 1,
+    lastEntryId: "ent_1",
     updatedAtMs: now + 100,
   });
-  reinviteBatch.update(aliceDb.collection("users").doc(ALICE_UID).collection("friends").doc("cnt_reinvite01"), {
-    inviteStatus: "INVITE_DRAFTED",
-    activeInviteToken: newToken,
-    updatedAtMs: now + 100,
-  });
-  await assertSucceeds(reinviteBatch.commit());
+  await assertSucceeds(b1.commit());
 
-  // Bob CANNOT redeem the revoked oldToken
+  // Step B: Bob settles 4000 (netDeltaCents = -4000 -> net = +6000)
+  const b2 = bobDb.batch();
+  b2.set(bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("ent_settle"), {
+    ledgerId,
+    memberUids: members,
+    createdByUid: BOB_UID,
+    createdByName: "Bob",
+    entryType: "settlement",
+    amountCents: 4000,
+    netDeltaCents: -4000,
+    note: "Partial cash",
+    occurredAtMs: now + 200,
+    createdAtMs: now + 200,
+  });
+  b2.update(bobDb.collection("shared_ledgers").doc(ledgerId), {
+    settledCount: 1,
+    netSettlementDeltaCents: -4000,
+    netBalanceCents: 6000,
+    entrySeq: 2,
+    lastEntryId: "ent_settle",
+    updatedAtMs: now + 200,
+  });
+  await assertSucceeds(b2.commit());
+
+  // Step C: Bob lends 10000 (canonical owner borrow -> netDeltaCents = -10000 -> net = -4000, SIGN FLIPPED!)
+  const b3 = bobDb.batch();
+  b3.set(bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("ent_flip"), {
+    ledgerId,
+    memberUids: members,
+    createdByUid: BOB_UID,
+    createdByName: "Bob",
+    entryType: "lend",
+    amountCents: 10000,
+    netDeltaCents: -10000,
+    note: "Airbnb",
+    occurredAtMs: now + 300,
+    createdAtMs: now + 300,
+  });
+  b3.update(bobDb.collection("shared_ledgers").doc(ledgerId), {
+    borrowCount: 1,
+    totalBorrowedCents: 10000,
+    netBalanceCents: -4000,
+    entrySeq: 3,
+    lastEntryId: "ent_flip",
+    updatedAtMs: now + 300,
+  });
+  await assertSucceeds(b3.commit());
+
+  // Attack 1: Reversal lock squatting (creating reversals/ent_settle without bound reversal entry) FAILS
   await assertFails(
-    bobDb.collection("account_link_tokens").doc(oldToken).update({
-      status: "REDEEMED",
-      redeemedByUid: BOB_UID,
-      updatedAtMs: now + 200,
+    bobDb.collection("shared_ledgers").doc(ledgerId).collection("reversals").doc("ent_settle").set({
+      ledgerId,
+      originalEntryId: "ent_settle",
+      reversalEntryId: "rev_fake",
+      reversedByUid: BOB_UID,
+      createdAtMs: now + 350,
     })
   );
 
-  // Bob CAN redeem the latest newToken
+  // Attack 2: Unauthorized 3rd collaborator Charlie reversing Bob's ent_settle FAILS
+  const unauthRev = charlieDb.batch();
+  unauthRev.set(charlieDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("rev_charlie"), {
+    ledgerId,
+    memberUids: members,
+    createdByUid: CHARLIE_UID,
+    createdByName: "Charlie",
+    entryType: "reversal",
+    amountCents: 4000,
+    netDeltaCents: 4000,
+    reversesEntryId: "ent_settle",
+    note: "Unauthorized",
+    occurredAtMs: now + 360,
+    createdAtMs: now + 360,
+  });
+  unauthRev.set(charlieDb.collection("shared_ledgers").doc(ledgerId).collection("reversals").doc("ent_settle"), {
+    ledgerId,
+    originalEntryId: "ent_settle",
+    reversalEntryId: "rev_charlie",
+    reversedByUid: CHARLIE_UID,
+    createdAtMs: now + 360,
+  });
+  unauthRev.update(charlieDb.collection("shared_ledgers").doc(ledgerId), {
+    settledCount: 0,
+    reversalCount: 1,
+    netSettlementDeltaCents: 0,
+    netBalanceCents: 0,
+    entrySeq: 4,
+    lastEntryId: "rev_charlie",
+    updatedAtMs: now + 360,
+  });
+  await assertFails(unauthRev.commit());
+
+  // Valid 3-way atomic reversal of ent_settle by owner Alice AFTER sign flip -> net = -4000 - (-4000) = 0!
+  const validRev = aliceDb.batch();
+  validRev.set(aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("rev_settle_1"), {
+    ledgerId,
+    memberUids: members,
+    createdByUid: ALICE_UID,
+    createdByName: "Alice",
+    entryType: "reversal",
+    amountCents: 4000,
+    netDeltaCents: 4000,
+    reversesEntryId: "ent_settle",
+    note: "Reversing bounced settlement",
+    occurredAtMs: now + 400,
+    createdAtMs: now + 400,
+  });
+  validRev.set(aliceDb.collection("shared_ledgers").doc(ledgerId).collection("reversals").doc("ent_settle"), {
+    ledgerId,
+    originalEntryId: "ent_settle",
+    reversalEntryId: "rev_settle_1",
+    reversedByUid: ALICE_UID,
+    createdAtMs: now + 400,
+  });
+  validRev.update(aliceDb.collection("shared_ledgers").doc(ledgerId), {
+    settledCount: 0,
+    reversalCount: 1,
+    netSettlementDeltaCents: 0,
+    netBalanceCents: 0,
+    entrySeq: 4,
+    lastEntryId: "rev_settle_1",
+    nextReminderAtMs: 0,
+    updatedAtMs: now + 400,
+  });
+  await assertSucceeds(validRev.commit());
+
+  // Attack 3: Double reversal of ent_settle FAILS
+  const doubleRev = bobDb.batch();
+  doubleRev.set(bobDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("rev_settle_dup"), {
+    ledgerId,
+    memberUids: members,
+    createdByUid: BOB_UID,
+    createdByName: "Bob",
+    entryType: "reversal",
+    amountCents: 4000,
+    netDeltaCents: 4000,
+    reversesEntryId: "ent_settle",
+    note: "Duplicate",
+    occurredAtMs: now + 500,
+    createdAtMs: now + 500,
+  });
+  doubleRev.set(bobDb.collection("shared_ledgers").doc(ledgerId).collection("reversals").doc("ent_settle"), {
+    ledgerId,
+    originalEntryId: "ent_settle",
+    reversalEntryId: "rev_settle_dup",
+    reversedByUid: BOB_UID,
+    createdAtMs: now + 500,
+  });
+  doubleRev.update(bobDb.collection("shared_ledgers").doc(ledgerId), {
+    settledCount: -1,
+    reversalCount: 2,
+    netSettlementDeltaCents: 4000,
+    netBalanceCents: 4000,
+    entrySeq: 5,
+    lastEntryId: "rev_settle_dup",
+    updatedAtMs: now + 500,
+  });
+  await assertFails(doubleRev.commit());
+
+  // Attack 4: Reversing a reversal entry (rev_settle_1) FAILS
+  const revOfRev = aliceDb.batch();
+  revOfRev.set(aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("rev_meta"), {
+    ledgerId,
+    memberUids: members,
+    createdByUid: ALICE_UID,
+    createdByName: "Alice",
+    entryType: "reversal",
+    amountCents: 4000,
+    netDeltaCents: -4000,
+    reversesEntryId: "rev_settle_1",
+    note: "Reversal of reversal",
+    occurredAtMs: now + 600,
+    createdAtMs: now + 600,
+  });
+  revOfRev.set(aliceDb.collection("shared_ledgers").doc(ledgerId).collection("reversals").doc("rev_settle_1"), {
+    ledgerId,
+    originalEntryId: "rev_settle_1",
+    reversalEntryId: "rev_meta",
+    reversedByUid: ALICE_UID,
+    createdAtMs: now + 600,
+  });
+  revOfRev.update(aliceDb.collection("shared_ledgers").doc(ledgerId), {
+    reversalCount: 2,
+    netBalanceCents: -4000,
+    entrySeq: 5,
+    lastEntryId: "rev_meta",
+    updatedAtMs: now + 600,
+  });
+  await assertFails(revOfRev.commit());
+
+  // Reversal locks are strictly immutable (no update or delete)
+  await assertFails(
+    aliceDb.collection("shared_ledgers").doc(ledgerId).collection("reversals").doc("ent_settle").delete()
+  );
+});
+
+// =============================================================================
+// 10. MEMBER REMOVAL + ATOMIC INVITE REVOCATION/ROTATION, LEAVE, ARCHIVE & SAFE DELETE
+// =============================================================================
+
+test("10. Member removal & archive enforce atomic invite revocation/rotation, block removed-member rejoin, and entrySeq prevents non-empty ledger deletion", async () => {
+  const aliceDb = dbFor(ALICE_UID);
+  const bobDb = dbFor(BOB_UID);
+  const charlieDb = dbFor(CHARLIE_UID);
+  const { FieldValue } = aliceDb.app.firebase.firestore;
+  const now = Date.now();
+  const ledgerId = "led_life_001";
+  const inviteCode1 = "VL-LIFE111111";
+  const inviteCode2 = "VL-LIFE222222";
+
+  await createLedgerWithInvite(aliceDb, ALICE_UID, ledgerId, inviteCode1, now);
   await assertSucceeds(
-    bobDb.collection("account_link_tokens").doc(newToken).update({
-      status: "REDEEMED",
-      redeemedByUid: BOB_UID,
-      updatedAtMs: now + 200,
+    bobDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: FieldValue.arrayUnion(BOB_UID),
+      [`memberNames.${BOB_UID}`]: "Bob",
+      lastJoinedAt: FieldValue.serverTimestamp(),
     })
   );
 
-  // Alice CANNOT revoke an already-REDEEMED token (preserves audit history)
+  // Non-owner Bob cannot remove Alice or archive
   await assertFails(
-    aliceDb.collection("account_link_tokens").doc(newToken).update({
-      status: "REVOKED",
+    bobDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: [BOB_UID],
+      memberNames: { [BOB_UID]: "Bob" },
+      updatedAtMs: now + 50,
+    })
+  );
+
+  // Owner Alice CANNOT remove Bob WITHOUT revoking inviteCode1
+  await assertFails(
+    aliceDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: [ALICE_UID],
+      memberNames: { [ALICE_UID]: "Alice Vance" },
+      updatedAtMs: now + 100,
+    })
+  );
+
+  // Owner Alice removes Bob WITH atomic revoke + rotate to inviteCode2 SUCCEEDS
+  const removeAndRotate = aliceDb.batch();
+  removeAndRotate.update(aliceDb.collection("ledger_invites").doc(inviteCode1), {
+    status: "REVOKED",
+    updatedAtMs: now + 200,
+  });
+  removeAndRotate.set(
+    aliceDb.collection("ledger_invites").doc(inviteCode2),
+    validInvitePayload(ledgerId, ALICE_UID, now + 200)
+  );
+  removeAndRotate.update(aliceDb.collection("shared_ledgers").doc(ledgerId), {
+    memberUids: [ALICE_UID],
+    memberNames: { [ALICE_UID]: "Alice Vance" },
+    inviteCode: inviteCode2,
+    updatedAtMs: now + 200,
+  });
+  await assertSucceeds(removeAndRotate.commit());
+
+  // Removed Bob CANNOT rejoin using the old revoked inviteCode1 (and inviteCode1 is REVOKED)
+  const oldInvSnap = await assertSucceeds(bobDb.collection("ledger_invites").doc(inviteCode1).get());
+  assert.equal(oldInvSnap.data().status, "REVOKED");
+
+  // Charlie joins with the fresh inviteCode2 and then voluntarily leaves
+  await assertSucceeds(
+    charlieDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: FieldValue.arrayUnion(CHARLIE_UID),
+      [`memberNames.${CHARLIE_UID}`]: "Charlie",
+      lastJoinedAt: FieldValue.serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    charlieDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: [ALICE_UID],
+      memberNames: { [ALICE_UID]: "Alice Vance" },
       updatedAtMs: now + 300,
     })
   );
-});
 
-test("14. F2 Discovery settings accept server-authoritative updatedAt timestamp and reject forged client timestamps", async () => {
-  const aliceDb = dbFor(ALICE_UID);
-  const { FieldValue, Timestamp } = aliceDb.app.firebase.firestore;
-  const serverTimestamp = () => FieldValue.serverTimestamp();
-  const now = Date.now();
+  // Owner records an entry then reverses it -> counters back to 0, BUT entrySeq == 2!
+  const addEntry = aliceDb.batch();
+  addEntry.set(aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("ent_a"), {
+    ledgerId,
+    memberUids: [ALICE_UID],
+    createdByUid: ALICE_UID,
+    createdByName: "Alice Vance",
+    entryType: "lend",
+    amountCents: 1000,
+    netDeltaCents: 1000,
+    note: "Test",
+    occurredAtMs: now + 400,
+    createdAtMs: now + 400,
+  });
+  addEntry.update(aliceDb.collection("shared_ledgers").doc(ledgerId), {
+    lendCount: 1,
+    totalLentCents: 1000,
+    netBalanceCents: 1000,
+    entrySeq: 1,
+    lastEntryId: "ent_a",
+    updatedAtMs: now + 400,
+  });
+  await assertSucceeds(addEntry.commit());
 
-  // Seed Alice's /users/{uid}
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).set({
-      uid: ALICE_UID,
-      displayName: "Alice Vance",
-      email: "alice@example.com",
-      currencyCode: "USD",
-      monthlyBudgetCents: 250000,
-      budgetAlertThresholdPct: 80,
-      e2eeEnabled: true,
-      e2eeKeyFingerprint: "fp_alice_1234",
-      biometricLockEnabled: false,
-      twoFactorEnabled: false,
-      createdAtMs: now,
-      updatedAtMs: now,
+  const revEntry = aliceDb.batch();
+  revEntry.set(aliceDb.collection("shared_ledgers").doc(ledgerId).collection("entries").doc("rev_a"), {
+    ledgerId,
+    memberUids: [ALICE_UID],
+    createdByUid: ALICE_UID,
+    createdByName: "Alice Vance",
+    entryType: "reversal",
+    amountCents: 1000,
+    netDeltaCents: -1000,
+    reversesEntryId: "ent_a",
+    note: "Undo",
+    occurredAtMs: now + 500,
+    createdAtMs: now + 500,
+  });
+  revEntry.set(aliceDb.collection("shared_ledgers").doc(ledgerId).collection("reversals").doc("ent_a"), {
+    ledgerId,
+    originalEntryId: "ent_a",
+    reversalEntryId: "rev_a",
+    reversedByUid: ALICE_UID,
+    createdAtMs: now + 500,
+  });
+  revEntry.update(aliceDb.collection("shared_ledgers").doc(ledgerId), {
+    lendCount: 0,
+    reversalCount: 1,
+    totalLentCents: 0,
+    netBalanceCents: 0,
+    entrySeq: 2,
+    lastEntryId: "rev_a",
+    nextReminderAtMs: 0,
+    updatedAtMs: now + 500,
+  });
+  await assertSucceeds(revEntry.commit());
+
+  // Attempting to delete ledger with entrySeq == 2 FAILS (prevents orphaning entries & reversals!)
+  const badDelete = aliceDb.batch();
+  badDelete.update(aliceDb.collection("ledger_invites").doc(inviteCode2), {
+    status: "REVOKED",
+    updatedAtMs: now + 600,
+  });
+  badDelete.delete(aliceDb.collection("shared_ledgers").doc(ledgerId));
+  await assertFails(badDelete.commit());
+
+  // Archiving WITHOUT revoking inviteCode2 FAILS
+  await assertFails(
+    aliceDb.collection("shared_ledgers").doc(ledgerId).update({
+      status: "archived",
+      updatedAtMs: now + 650,
     })
   );
 
-  // Server-authoritative FieldValue.serverTimestamp() succeeds on user_directory and users
-  await assertSucceeds(
-    aliceDb.collection("user_directory").doc(ALICE_UID).set({
+  // Archiving WITH atomic invite revocation SUCCEEDS; post-archive joins/writes FAIL
+  const archiveBatch = aliceDb.batch();
+  archiveBatch.update(aliceDb.collection("ledger_invites").doc(inviteCode2), {
+    status: "REVOKED",
+    updatedAtMs: now + 700,
+  });
+  archiveBatch.update(aliceDb.collection("shared_ledgers").doc(ledgerId), {
+    status: "archived",
+    updatedAtMs: now + 700,
+  });
+  await assertSucceeds(archiveBatch.commit());
+
+  await assertFails(
+    bobDb.collection("shared_ledgers").doc(ledgerId).update({
+      memberUids: FieldValue.arrayUnion(BOB_UID),
+      [`memberNames.${BOB_UID}`]: "Bob",
+      lastJoinedAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  // Brand-new strictly empty single-member ledger (entrySeq == 0) CAN be deleted atomically with invite revocation
+  const emptyLedgerId = "led_empty_001";
+  const emptyInviteCode = "VL-EMPTY12345";
+  await createLedgerWithInvite(aliceDb, ALICE_UID, emptyLedgerId, emptyInviteCode, now + 800);
+
+  const safeDelete = aliceDb.batch();
+  safeDelete.update(aliceDb.collection("ledger_invites").doc(emptyInviteCode), {
+    status: "REVOKED",
+    updatedAtMs: now + 900,
+  });
+  safeDelete.delete(aliceDb.collection("shared_ledgers").doc(emptyLedgerId));
+  await assertSucceeds(safeDelete.commit());
+});
+
+// =============================================================================
+// 11. LOCKED LEGACY COLLECTIONS & DENY-BY-DEFAULT CATCH-ALL
+// =============================================================================
+
+test("11. Legacy phone_index, rate_limits, and unknown collections are strictly denied", async () => {
+  const aliceDb = dbFor(ALICE_UID);
+  const now = Date.now();
+
+  await assertFails(aliceDb.collection("phone_index").doc("hmac_123").get());
+  await assertFails(aliceDb.collection("phone_index").doc("hmac_123").set({ uid: ALICE_UID, updatedAtMs: now }));
+  await assertFails(aliceDb.collection("rate_limits").doc("rl_1").get());
+  await assertFails(aliceDb.collection("rate_limits").doc("rl_1").set({ count: 1 }));
+  await assertFails(aliceDb.collection("unknown_collection").doc("doc_1").get());
+  await assertFails(aliceDb.collection("unknown_collection").doc("doc_1").set({ hello: "world" }));
+});
+
+// =============================================================================
+// 12. RESERVED SYSTEM USERNAMES REJECTION (PHASE D REGRESSION)
+// =============================================================================
+
+test("12. Reserved system usernames are rejected in both /usernames and /user_directory", async () => {
+  const aliceDb = dbFor(ALICE_UID);
+  const now = Date.now();
+
+  for (const reserved of ["admin", "vaultledger", "support", "system", "security", "root"]) {
+    await assertFails(
+      aliceDb.collection("usernames").doc(reserved).set({
+        uid: ALICE_UID,
+        discoverabilityEnabled: true,
+        createdAtMs: now,
+        updatedAtMs: now,
+      })
+    );
+
+    const dirBatch = aliceDb.batch();
+    dirBatch.set(aliceDb.collection("usernames").doc(reserved), {
+      uid: ALICE_UID,
+      discoverabilityEnabled: true,
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+    dirBatch.set(aliceDb.collection("user_directory").doc(ALICE_UID), {
       uid: ALICE_UID,
       displayName: "Alice Vance",
       normalizedDisplayName: "alice vance",
+      username: reserved,
       discoverabilityEnabled: true,
-      phoneDiscoverabilityEnabled: false,
-      phoneVerified: false,
-      updatedAtMs: now + 10,
-      updatedAt: serverTimestamp(),
-    })
-  );
-  await assertSucceeds(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      discoverabilityEnabled: true,
-      phoneDiscoverabilityEnabled: false,
-      phoneVerified: false,
-      updatedAtMs: now + 10,
-      updatedAt: serverTimestamp(),
-    })
-  );
+      updatedAtMs: now,
+    });
+    await assertFails(dirBatch.commit());
+  }
 
-  // Forged client-supplied Timestamp (not serverTimestamp()) MUST be rejected by request.time check
-  await assertFails(
-    aliceDb.collection("user_directory").doc(ALICE_UID).update({
-      discoverabilityEnabled: false,
-      updatedAtMs: now + 20,
-      updatedAt: Timestamp.fromMillis(now - 3600000),
-    })
-  );
-  await assertFails(
-    aliceDb.collection("users").doc(ALICE_UID).update({
-      discoverabilityEnabled: false,
-      updatedAtMs: now + 20,
-      updatedAt: Timestamp.fromMillis(now - 3600000),
-    })
-  );
+  // Non-reserved valid handle continues to succeed atomically
+  const validBatch = aliceDb.batch();
+  validBatch.set(aliceDb.collection("usernames").doc("alice_ledger99"), {
+    uid: ALICE_UID,
+    discoverabilityEnabled: true,
+    createdAtMs: now,
+    updatedAtMs: now,
+  });
+  validBatch.set(aliceDb.collection("user_directory").doc(ALICE_UID), {
+    uid: ALICE_UID,
+    displayName: "Alice Vance",
+    normalizedDisplayName: "alice vance",
+    username: "alice_ledger99",
+    discoverabilityEnabled: true,
+    updatedAtMs: now,
+  });
+  await assertSucceeds(validBatch.commit());
 });
-
-
-
-

@@ -2,12 +2,21 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    function isSignedIn() {
-      return request.auth != null;
+    // =========================================================================
+    // 1. GLOBAL IDENTITY, VALIDATION & CRYPTO PRIMITIVES
+    // =========================================================================
+
+    function isVerifiedUser() {
+      return request.auth != null
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0;
     }
 
-    function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
     }
 
     function existing() {
@@ -16,6 +25,13 @@ service cloud.firestore {
 
     function incoming() {
       return request.resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[A-Za-z0-9_\\-]+$');
     }
 
     function isNonEmptyString(val, maxLen) {
@@ -30,54 +46,98 @@ service cloud.firestore {
       return val is string && val.matches('^[0-9]{4}-[0-9]{2}$');
     }
 
-    function isMember(data) {
-      return isSignedIn() && (data.memberUids is list) && (request.auth.uid in data.memberUids);
+    function isValidV1Ciphertext(val, maxLen) {
+      return val is string
+        && val.size() >= 10
+        && val.size() <= maxLen
+        && val.matches('^v1:[A-Za-z0-9+/=_-]+:[A-Za-z0-9+/=_-]+$');
     }
 
-    function isParentLedgerMember(ledgerId) {
-      let parentLedger = get(/databases/$(database)/documents/shared_ledgers/$(ledgerId)).data;
-      return isSignedIn()
-        && (parentLedger.memberUids is list)
-        && (request.auth.uid in parentLedger.memberUids);
+    function isValidInviteCode(code) {
+      return code is string && code.matches('^VL-[A-Z0-9]{6,12}$');
     }
 
-    function isOptionalBool(data, field) {
-      return !(field in data) || (data[field] is bool);
+    function isValidUsername(val) {
+      return val is string
+        && val.size() >= 3
+        && val.size() <= 24
+        && val.matches('^[a-z0-9](?:[a-z0-9_]{1,22}[a-z0-9])$')
+        && !val.matches('.*__.*')
+        && !(val in [
+          'admin', 'administrator', 'root', 'system', 'support', 'help', 'security',
+          'vaultledger', 'vault_ledger', 'official', 'moderator', 'staff',
+          'billing', 'privacy', 'terms', 'null', 'undefined', 'anonymous', 'unknown'
+        ]);
     }
 
     function deterministicRequestId(uidA, uidB) {
       return uidA < uidB ? (uidA + '_' + uidB) : (uidB + '_' + uidA);
     }
 
+    function isRequestIdParticipant(requestId) {
+      let uid = request.auth.uid;
+      let prefixLen = uid.size() + 1;
+      return requestId.size() > prefixLen
+        && (requestId[0:prefixLen] == (uid + '_')
+          || requestId[requestId.size() - prefixLen : requestId.size()] == ('_' + uid));
+    }
+
+    function isMember(data) {
+      return isVerifiedUser()
+        && (data.memberUids is list)
+        && (request.auth.uid in data.memberUids);
+    }
+
+    function isVerifiedParentLedgerMember(ledgerId) {
+      let parentLedger = get(/databases/$(database)/documents/shared_ledgers/$(ledgerId)).data;
+      return isVerifiedUser()
+        && (parentLedger.memberUids is list)
+        && (request.auth.uid in parentLedger.memberUids);
+    }
+
+    // Max 30 days in milliseconds (30 * 24 * 60 * 60 * 1000)
+    function maxInviteTtlMs() {
+      return 2592000000;
+    }
+
+    // =========================================================================
+    // 2. PRIVATE USER & E2EE SUBCOLLECTION VALIDATORS
+    // =========================================================================
+
     function isValidUserProfile(data, userId) {
+      let hasWrapped = ('wrappedVaultKey' in data);
+      let hasSalt = ('vaultKeySalt' in data);
       return data.keys().hasAll([
-          'uid', 'displayName', 'currencyCode', 'monthlyBudgetCents',
+          'uid', 'displayName', 'email', 'currencyCode', 'monthlyBudgetCents',
           'budgetAlertThresholdPct', 'e2eeEnabled', 'e2eeKeyFingerprint',
           'biometricLockEnabled', 'twoFactorEnabled', 'createdAtMs', 'updatedAtMs'
         ])
         && data.keys().hasOnly([
           'uid', 'displayName', 'email', 'currencyCode', 'monthlyBudgetCents',
-          'budgetAlertThresholdPct', 'e2eeEnabled', 'e2eeKeyFingerprint',
-          'wrappedVaultKey', 'vaultKeySalt', 'biometricLockEnabled',
-          'twoFactorEnabled', 'discoverabilityEnabled', 'phoneDiscoverabilityEnabled',
-          'phoneVerified', 'phoneLast4', 'createdAtMs', 'updatedAtMs', 'updatedAt'
+          'encryptedBudgetPayload', 'budgetAlertThresholdPct', 'e2eeEnabled',
+          'e2eeKeyFingerprint', 'wrappedVaultKey', 'vaultKeySalt',
+          'biometricLockEnabled', 'twoFactorEnabled',
+          'createdAtMs', 'updatedAtMs', 'updatedAt'
         ])
         && data.uid == userId
         && isNonEmptyString(data.displayName, 80)
-        && isOptionalString(data, 'email', 160)
+        && data.email is string
+        && data.email.size() <= 160
+        && data.email == request.auth.token.email
         && isNonEmptyString(data.currencyCode, 6)
-        && data.monthlyBudgetCents is int && data.monthlyBudgetCents >= 0 && data.monthlyBudgetCents <= 1000000000
-        && data.budgetAlertThresholdPct is int && data.budgetAlertThresholdPct >= 50 && data.budgetAlertThresholdPct <= 100
-        && data.e2eeEnabled is bool
-        && data.e2eeKeyFingerprint is string && data.e2eeKeyFingerprint.size() <= 128
-        && isOptionalString(data, 'wrappedVaultKey', 2048)
-        && isOptionalString(data, 'vaultKeySalt', 256)
+        && data.monthlyBudgetCents is int
+        && data.monthlyBudgetCents >= 0
+        && data.monthlyBudgetCents <= 1000000000
+        && (!('encryptedBudgetPayload' in data) || isValidV1Ciphertext(data.encryptedBudgetPayload, 4096))
+        && data.budgetAlertThresholdPct is int
+        && data.budgetAlertThresholdPct >= 50
+        && data.budgetAlertThresholdPct <= 100
+        && data.e2eeEnabled == true
+        && isNonEmptyString(data.e2eeKeyFingerprint, 128)
+        && (hasWrapped == hasSalt)
+        && (!hasWrapped || (isNonEmptyString(data.wrappedVaultKey, 2048) && isNonEmptyString(data.vaultKeySalt, 256)))
         && data.biometricLockEnabled is bool
         && data.twoFactorEnabled is bool
-        && isOptionalBool(data, 'discoverabilityEnabled')
-        && isOptionalBool(data, 'phoneDiscoverabilityEnabled')
-        && isOptionalBool(data, 'phoneVerified')
-        && (!('phoneLast4' in data) || (data.phoneLast4 is string && data.phoneLast4.matches('^[0-9]{4}$')))
         && data.createdAtMs is int && data.createdAtMs > 0
         && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
@@ -90,12 +150,15 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'name', 'iconKey', 'colorHex', 'monthlyBudgetCents',
-          'customCategory', 'createdAtMs', 'updatedAtMs'
+          'encryptedBudgetPayload', 'customCategory', 'createdAtMs', 'updatedAtMs'
         ])
         && isNonEmptyString(data.name, 48)
         && isNonEmptyString(data.iconKey, 32)
         && data.colorHex is string && data.colorHex.matches('^#[0-9A-Fa-f]{6}$')
-        && data.monthlyBudgetCents is int && data.monthlyBudgetCents >= 0 && data.monthlyBudgetCents <= 1000000000
+        && data.monthlyBudgetCents is int
+        && data.monthlyBudgetCents >= 0
+        && data.monthlyBudgetCents <= 1000000000
+        && (!('encryptedBudgetPayload' in data) || isValidV1Ciphertext(data.encryptedBudgetPayload, 4096))
         && data.customCategory is bool
         && data.createdAtMs is int && data.createdAtMs > 0
         && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
@@ -110,162 +173,199 @@ service cloud.firestore {
           'categoryId', 'monthKey', 'occurredAtMs', 'encryptedPayload',
           'encryptionVersion', 'receiptScanned', 'createdAtMs', 'updatedAtMs'
         ])
-        && isNonEmptyString(data.categoryId, 64)
+        && isValidId(data.categoryId) && data.categoryId.size() <= 64
         && isValidMonthKey(data.monthKey)
         && data.occurredAtMs is int && data.occurredAtMs > 0
-        && isNonEmptyString(data.encryptedPayload, 16384)
+        && isValidV1Ciphertext(data.encryptedPayload, 16384)
         && data.encryptionVersion is int && data.encryptionVersion == 1
         && data.receiptScanned is bool
         && data.createdAtMs is int && data.createdAtMs > 0
         && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
     }
 
-    function isValidSharedLedgerBody(data) {
+    function isValidPreferencesSettings(data) {
       return data.keys().hasAll([
-          'ownerUid', 'title', 'friendName', 'inviteCode', 'currencyCode',
-          'memberUids', 'memberNames', 'lendCount', 'borrowCount', 'settledCount',
-          'totalLentCents', 'totalBorrowedCents', 'netBalanceCents',
-          'reminderIntervalDays', 'nextReminderAtMs', 'status',
+          'currencyCode', 'budgetAlertThresholdPct', 'biometricLockEnabled',
+          'twoFactorEnabled', 'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'currencyCode', 'budgetAlertThresholdPct', 'biometricLockEnabled',
+          'twoFactorEnabled', 'themeMode', 'reminderEnabled', 'createdAtMs', 'updatedAtMs'
+        ])
+        && isNonEmptyString(data.currencyCode, 6)
+        && data.budgetAlertThresholdPct is int
+        && data.budgetAlertThresholdPct >= 50
+        && data.budgetAlertThresholdPct <= 100
+        && data.biometricLockEnabled is bool
+        && data.twoFactorEnabled is bool
+        && (!('themeMode' in data) || (data.themeMode in ['system', 'light', 'dark']))
+        && (!('reminderEnabled' in data) || data.reminderEnabled is bool)
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
+    }
+
+    function isValidEncryptedIncome(data) {
+      return data.keys().hasAll([
+          'monthKey', 'occurredAtMs', 'encryptedPayload', 'encryptionVersion',
           'createdAtMs', 'updatedAtMs'
         ])
         && data.keys().hasOnly([
-          'ownerUid', 'title', 'friendName', 'inviteCode', 'currencyCode',
-          'memberUids', 'memberNames', 'lendCount', 'borrowCount', 'settledCount',
-          'totalLentCents', 'totalBorrowedCents', 'netBalanceCents',
-          'reminderIntervalDays', 'nextReminderAtMs', 'status',
-          'createdAtMs', 'updatedAtMs', 'lastJoinedAt'
+          'monthKey', 'occurredAtMs', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
         ])
-        && isNonEmptyString(data.ownerUid, 128)
-        && isNonEmptyString(data.title, 80)
-        && isNonEmptyString(data.friendName, 80)
-        && data.inviteCode is string && data.inviteCode.matches('^VL-[A-Z0-9]{6}$')
-        && isNonEmptyString(data.currencyCode, 6)
-        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 10
-        && data.memberNames is map && data.memberNames.size() <= 10
-        && data.lendCount is int && data.lendCount >= 0 && data.lendCount <= 100000
-        && data.borrowCount is int && data.borrowCount >= 0 && data.borrowCount <= 100000
-        && data.settledCount is int && data.settledCount >= 0 && data.settledCount <= 100000
-        && data.totalLentCents is int && data.totalLentCents >= 0 && data.totalLentCents <= 1000000000
-        && data.totalBorrowedCents is int && data.totalBorrowedCents >= 0 && data.totalBorrowedCents <= 1000000000
-        && data.netBalanceCents is int && data.netBalanceCents >= -1000000000 && data.netBalanceCents <= 1000000000
-        && data.reminderIntervalDays is int && data.reminderIntervalDays >= 1 && data.reminderIntervalDays <= 90
-        && data.nextReminderAtMs is int && data.nextReminderAtMs >= 0
-        && data.status in ['active', 'archived']
+        && isValidMonthKey(data.monthKey)
+        && data.occurredAtMs is int && data.occurredAtMs > 0
+        && isValidV1Ciphertext(data.encryptedPayload, 16384)
+        && data.encryptionVersion is int && data.encryptionVersion == 1
         && data.createdAtMs is int && data.createdAtMs > 0
-        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs
-        && (!('lastJoinedAt' in data) || data.lastJoinedAt is timestamp);
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
     }
 
-    function isValidSharedLedgerCreate(data) {
-      return isValidSharedLedgerBody(data)
-        && data.ownerUid == request.auth.uid
-        && data.memberUids.size() == 1
-        && data.memberUids[0] == request.auth.uid
-        && data.lendCount == 0
-        && data.borrowCount == 0
-        && data.settledCount == 0
-        && data.totalLentCents == 0
-        && data.totalBorrowedCents == 0
-        && data.netBalanceCents == 0
-        && data.status == 'active'
-        && !('lastJoinedAt' in data);
-    }
-
-    function isLedgerJoinAction() {
-      let validMemberName = incoming().memberNames is map
-        && incoming().memberNames.size() <= 10
-        && incoming().memberNames.diff(existing().memberNames).affectedKeys().hasOnly([request.auth.uid])
-        && isNonEmptyString(incoming().memberNames[request.auth.uid], 60);
-      let serverTimestampJoin =
-        incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'lastJoinedAt'])
-        && incoming().lastJoinedAt == request.time;
-      let legacyUpdatedAtJoin =
-        incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAtMs'])
-        && incoming().updatedAtMs is int
-        && incoming().updatedAtMs >= existing().updatedAtMs;
-      return existing().status == 'active'
-        && !(request.auth.uid in existing().memberUids)
-        && existing().memberUids.size() < 10
-        && exists(/databases/$(database)/documents/ledger_invites/$(existing().inviteCode))
-        && incoming().memberUids is list
-        && incoming().memberUids.size() == existing().memberUids.size() + 1
-        && incoming().memberUids.hasAll(existing().memberUids)
-        && request.auth.uid in incoming().memberUids
-        && validMemberName
-        && (serverTimestampJoin || legacyUpdatedAtJoin);
-    }
-
-    function isLedgerMemberActivityAction() {
-      return isMember(existing())
-        && existing().status == 'active'
-        && isValidSharedLedgerBody(incoming())
-        && incoming().ownerUid == existing().ownerUid
-        && incoming().inviteCode == existing().inviteCode
-        && incoming().currencyCode == existing().currencyCode
-        && incoming().memberUids == existing().memberUids
-        && incoming().createdAtMs == existing().createdAtMs
-        && incoming().lendCount >= existing().lendCount
-        && incoming().borrowCount >= existing().borrowCount
-        && incoming().settledCount >= existing().settledCount
-        && incoming().updatedAtMs >= existing().updatedAtMs
-        && ((!('lastJoinedAt' in existing()) && !('lastJoinedAt' in incoming()))
-          || (('lastJoinedAt' in existing()) && incoming().lastJoinedAt == existing().lastJoinedAt));
-    }
-
-    function isValidLedgerEntry(data, ledgerId) {
-      let parentLedger = get(/databases/$(database)/documents/shared_ledgers/$(ledgerId)).data;
+    function isValidEncryptedBudget(data) {
       return data.keys().hasAll([
-          'ledgerId', 'memberUids', 'createdByUid', 'createdByName',
-          'entryType', 'amountCents', 'note', 'occurredAtMs', 'createdAtMs'
+          'monthKey', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
         ])
         && data.keys().hasOnly([
-          'ledgerId', 'memberUids', 'createdByUid', 'createdByName',
-          'entryType', 'amountCents', 'note', 'occurredAtMs', 'createdAtMs'
+          'monthKey', 'categoryId', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
         ])
-        && data.ledgerId == ledgerId
-        && parentLedger.status == 'active'
-        && request.auth.uid in parentLedger.memberUids
-        && data.memberUids == parentLedger.memberUids
-        && data.createdByUid == request.auth.uid
-        && isNonEmptyString(data.createdByName, 80)
-        && data.entryType in ['lend', 'borrow', 'settlement']
-        && data.amountCents is int && data.amountCents > 0 && data.amountCents <= 1000000000
-        && data.note is string && data.note.size() <= 240
-        && data.occurredAtMs is int && data.occurredAtMs > 0
-        && data.createdAtMs is int && data.createdAtMs > 0;
+        && isValidMonthKey(data.monthKey)
+        && (!('categoryId' in data) || (isValidId(data.categoryId) && data.categoryId.size() <= 64))
+        && isValidV1Ciphertext(data.encryptedPayload, 8192)
+        && data.encryptionVersion is int && data.encryptionVersion == 1
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
     }
 
-    function isValidLedgerInvite(data, inviteCode) {
-      return data.keys().hasAll(['ledgerId', 'ownerUid', 'title', 'createdAtMs'])
-        && data.keys().hasOnly(['ledgerId', 'ownerUid', 'title', 'createdAtMs'])
-        && inviteCode.matches('^VL-[A-Z0-9]{6}$')
-        && isNonEmptyString(data.ledgerId, 64)
-        && data.ownerUid == request.auth.uid
-        && isNonEmptyString(data.title, 80)
-        && data.createdAtMs is int && data.createdAtMs > 0;
+    function isValidEncryptedRecurring(data) {
+      return data.keys().hasAll([
+          'active', 'nextDueAtMs', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'active', 'nextDueAtMs', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.active is bool
+        && data.nextDueAtMs is int && data.nextDueAtMs >= 0
+        && isValidV1Ciphertext(data.encryptedPayload, 16384)
+        && data.encryptionVersion is int && data.encryptionVersion == 1
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
     }
+
+    function isValidEncryptedNotification(data) {
+      return data.keys().hasAll([
+          'read', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'read', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.read is bool
+        && isValidV1Ciphertext(data.encryptedPayload, 8192)
+        && data.encryptionVersion is int && data.encryptionVersion == 1
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
+    }
+
+    function isValidEncryptedAnalyticsMonthly(data, monthKey) {
+      return isValidMonthKey(monthKey)
+        && data.keys().hasAll([
+          'monthKey', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'monthKey', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.monthKey == monthKey
+        && isValidV1Ciphertext(data.encryptedPayload, 32768)
+        && data.encryptionVersion is int && data.encryptionVersion == 1
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
+    }
+
+    // =========================================================================
+    // 3. AUTHORITATIVE DIRECTORY & USERNAME OWNERSHIP (2-DOC MODEL)
+    // =========================================================================
 
     function isValidDirectoryProfile(data, userId) {
       return data.keys().hasAll([
           'uid', 'displayName', 'normalizedDisplayName',
-          'discoverabilityEnabled', 'phoneDiscoverabilityEnabled',
-          'phoneVerified', 'updatedAtMs'
+          'discoverabilityEnabled', 'updatedAtMs'
         ])
         && data.keys().hasOnly([
-          'uid', 'displayName', 'normalizedDisplayName',
-          'discoverabilityEnabled', 'phoneDiscoverabilityEnabled',
-          'phoneVerified', 'updatedAtMs', 'updatedAt'
+          'uid', 'displayName', 'normalizedDisplayName', 'username',
+          'email', 'normalizedEmail',
+          'discoverabilityEnabled', 'updatedAtMs', 'updatedAt'
         ])
         && data.uid == userId
         && isNonEmptyString(data.displayName, 80)
         && isNonEmptyString(data.normalizedDisplayName, 80)
+        && (!('username' in data) || isValidUsername(data.username))
+        && (!('email' in data) || (
+          isNonEmptyString(data.email, 120)
+          && request.auth.token.email is string
+          && data.email.lower() == request.auth.token.email.lower()
+        ))
+        && (!('normalizedEmail' in data) || (
+          isNonEmptyString(data.normalizedEmail, 120)
+          && request.auth.token.email is string
+          && data.normalizedEmail == request.auth.token.email.lower()
+        ))
         && data.discoverabilityEnabled is bool
-        && data.phoneDiscoverabilityEnabled is bool
-        && data.phoneVerified is bool
-        && (!data.phoneDiscoverabilityEnabled || (data.phoneVerified && data.discoverabilityEnabled))
         && data.updatedAtMs is int && data.updatedAtMs > 0
         && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
+
+    function isValidUsernameClaim(data, handle) {
+      return isValidUsername(handle)
+        && data.keys().hasAll(['uid', 'discoverabilityEnabled', 'createdAtMs', 'updatedAtMs'])
+        && data.keys().hasOnly(['uid', 'discoverabilityEnabled', 'createdAtMs', 'updatedAtMs'])
+        && data.uid == request.auth.uid
+        && data.discoverabilityEnabled is bool
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
+    }
+
+    function isUsernameClaimBoundToDirectory(handle, userId, discoverable) {
+      let claim = getAfter(/databases/$(database)/documents/usernames/$(handle)).data;
+      return claim.uid == userId && claim.discoverabilityEnabled == discoverable;
+    }
+
+    function isDirectoryUsernameConsistentOnCreate(data, userId) {
+      return !('username' in data)
+        || isUsernameClaimBoundToDirectory(data.username, userId, data.discoverabilityEnabled);
+    }
+
+    function isDirectoryUsernameConsistentOnUpdate(prev, next, userId) {
+      let priorReleased = !('username' in prev)
+        || (('username' in next) && prev.username == next.username)
+        || !existsAfter(/databases/$(database)/documents/usernames/$(prev.username));
+      let currentBound = !('username' in next)
+        || isUsernameClaimBoundToDirectory(next.username, userId, next.discoverabilityEnabled);
+      return priorReleased && currentBound;
+    }
+
+    function isUsernameAlignedWithDirectory(handle, userId, discoverable) {
+      let dir = getAfter(/databases/$(database)/documents/user_directory/$(userId)).data;
+      return dir.uid == userId
+        && ('username' in dir)
+        && dir.username == handle
+        && dir.discoverabilityEnabled == discoverable;
+    }
+
+    function isUsernameReleasedFromDirectory(handle, userId) {
+      return !existsAfter(/databases/$(database)/documents/user_directory/$(userId))
+        || getAfter(/databases/$(database)/documents/user_directory/$(userId)).data.get('username', '') != handle;
+    }
+
+    // =========================================================================
+    // 4. FRIENDS, CONTACTS, REQUESTS & ACCOUNT LINK TOKENS
+    // =========================================================================
 
     function isValidManualContact(data, userId) {
       return data.keys().hasAll([
@@ -279,11 +379,13 @@ service cloud.firestore {
         ])
         && data.contactType == 'MANUAL_CONTACT'
         && isNonEmptyString(data.displayName, 80)
-        && isNonEmptyString(data.encryptedContactPayload, 8192)
+        && isValidV1Ciphertext(data.encryptedContactPayload, 8192)
         && data.encryptionVersion is int && data.encryptionVersion == 1
         && data.inviteStatus in ['NONE', 'INVITE_DRAFTED', 'LINKED']
         && (!('linkedUid' in data) || (isNonEmptyString(data.linkedUid, 128) && data.linkedUid != userId))
+        && (data.inviteStatus != 'LINKED' || ('linkedUid' in data))
         && isOptionalString(data, 'activeInviteToken', 80)
+        && (data.inviteStatus != 'INVITE_DRAFTED' || ('activeInviteToken' in data && data.activeInviteToken.size() >= 24))
         && isOptionalString(data, 'legacyContactId', 64)
         && data.createdAtMs is int && data.createdAtMs > 0
         && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
@@ -306,6 +408,54 @@ service cloud.firestore {
         && isOptionalString(data, 'legacyContactId', 64)
         && data.createdAtMs is int && data.createdAtMs > 0
         && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
+    }
+
+    function isValidReciprocalRegisteredDoc(docData, expectedLinkedUid) {
+      return docData.contactType == 'REGISTERED'
+        && docData.linkedUid == expectedLinkedUid
+        && docData.inviteStatus == 'LINKED';
+    }
+
+    function isAcceptedRequestPair(senderUid, recipientUid) {
+      let reqBefore = get(/databases/$(database)/documents/friend_requests/$(deterministicRequestId(senderUid, recipientUid))).data;
+      let reqAfter = getAfter(/databases/$(database)/documents/friend_requests/$(deterministicRequestId(senderUid, recipientUid))).data;
+      return reqBefore.status == 'PENDING'
+        && reqBefore.fromUid == senderUid
+        && reqBefore.toUid == recipientUid
+        && reqAfter.status == 'ACCEPTED'
+        && reqAfter.fromUid == senderUid
+        && reqAfter.toUid == recipientUid
+        && reqAfter.participantUids is list
+        && reqAfter.participantUids.size() == 2
+        && (senderUid in reqAfter.participantUids)
+        && (recipientUid in reqAfter.participantUids);
+    }
+
+    function isRecipientOwnFriendCreateValid(userId, senderUid) {
+      return isAcceptedRequestPair(senderUid, userId)
+        && isValidReciprocalRegisteredDoc(
+          getAfter(/databases/$(database)/documents/users/$(senderUid)/friends/$('reg_' + userId)).data,
+          userId
+        );
+    }
+
+    function isRecipientCounterpartyFriendCreateValid(senderUid, recipientUid) {
+      return isAcceptedRequestPair(senderUid, recipientUid)
+        && isValidReciprocalRegisteredDoc(
+          getAfter(/databases/$(database)/documents/users/$(recipientUid)/friends/$('reg_' + senderUid)).data,
+          senderUid
+        );
+    }
+
+    function areBothReciprocalFriendsValidAfterAccept(fromUid, toUid) {
+      return isValidReciprocalRegisteredDoc(
+          getAfter(/databases/$(database)/documents/users/$(fromUid)/friends/$('reg_' + toUid)).data,
+          toUid
+        )
+        && isValidReciprocalRegisteredDoc(
+          getAfter(/databases/$(database)/documents/users/$(toUid)/friends/$('reg_' + fromUid)).data,
+          fromUid
+        );
     }
 
     function isValidFriendRequest(data, requestId) {
@@ -344,115 +494,746 @@ service cloud.firestore {
         ])
         && isNonEmptyString(data.ownerUid, 128)
         && isNonEmptyString(data.ownerDisplayName, 80)
-        && isNonEmptyString(data.contactId, 64)
+        && isValidId(data.contactId) && data.contactId.size() <= 64
         && data.status in ['ACTIVE', 'REDEEMED', 'EXPIRED', 'REVOKED']
-        && data.expiresAtMs is int && data.expiresAtMs > data.createdAtMs
-        && isOptionalString(data, 'redeemedByUid', 128)
         && data.createdAtMs is int && data.createdAtMs > 0
-        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs
+        && data.expiresAtMs is int
+        && data.expiresAtMs > data.createdAtMs
+        && data.expiresAtMs <= data.createdAtMs + maxInviteTtlMs()
+        && isOptionalString(data, 'redeemedByUid', 128);
     }
 
+    // =========================================================================
+    // 5. SHARED LEDGERS, ENTRIES, REVERSALS & INVITES (PHASE B.3 ACCOUNTING)
+    // =========================================================================
+
+    function isValidSharedLedgerBody(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'title', 'friendName', 'inviteCode', 'currencyCode',
+          'memberUids', 'memberNames', 'lendCount', 'borrowCount', 'settledCount',
+          'reversalCount', 'totalLentCents', 'totalBorrowedCents',
+          'netSettlementDeltaCents', 'netBalanceCents', 'entrySeq',
+          'reminderIntervalDays', 'nextReminderAtMs', 'status',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'title', 'friendName', 'inviteCode', 'currencyCode',
+          'memberUids', 'memberNames', 'lendCount', 'borrowCount', 'settledCount',
+          'reversalCount', 'totalLentCents', 'totalBorrowedCents',
+          'netSettlementDeltaCents', 'netBalanceCents', 'entrySeq', 'lastEntryId',
+          'reminderIntervalDays', 'nextReminderAtMs', 'status',
+          'createdAtMs', 'updatedAtMs', 'lastJoinedAt'
+        ])
+        && isNonEmptyString(data.ownerUid, 128)
+        && isNonEmptyString(data.title, 80)
+        && isNonEmptyString(data.friendName, 80)
+        && isValidInviteCode(data.inviteCode)
+        && isNonEmptyString(data.currencyCode, 6)
+        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 10
+        && (data.ownerUid in data.memberUids)
+        && data.memberNames is map && data.memberNames.size() <= 10
+        && data.lendCount is int && data.lendCount >= 0 && data.lendCount <= 100000
+        && data.borrowCount is int && data.borrowCount >= 0 && data.borrowCount <= 100000
+        && data.settledCount is int && data.settledCount >= 0 && data.settledCount <= 100000
+        && data.reversalCount is int && data.reversalCount >= 0 && data.reversalCount <= 100000
+        && data.entrySeq is int && data.entrySeq >= 0 && data.entrySeq <= 300000
+        && (!('lastEntryId' in data) || isValidId(data.lastEntryId))
+        && data.totalLentCents is int && data.totalLentCents >= 0 && data.totalLentCents <= 1000000000
+        && data.totalBorrowedCents is int && data.totalBorrowedCents >= 0 && data.totalBorrowedCents <= 1000000000
+        && data.netSettlementDeltaCents is int && data.netSettlementDeltaCents >= -1000000000 && data.netSettlementDeltaCents <= 1000000000
+        && data.netBalanceCents is int && data.netBalanceCents >= -1000000000 && data.netBalanceCents <= 1000000000
+        && data.netBalanceCents == (data.totalLentCents - data.totalBorrowedCents + data.netSettlementDeltaCents)
+        && data.reminderIntervalDays is int && data.reminderIntervalDays >= 1 && data.reminderIntervalDays <= 90
+        && data.nextReminderAtMs is int && data.nextReminderAtMs >= 0
+        && data.status in ['active', 'archived']
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs
+        && (!('lastJoinedAt' in data) || data.lastJoinedAt is timestamp);
+    }
+
+    function isNewActiveInviteBound(ledgerId, ownerUid, inviteCode) {
+      let invAfter = getAfter(/databases/$(database)/documents/ledger_invites/$(inviteCode)).data;
+      return !exists(/databases/$(database)/documents/ledger_invites/$(inviteCode))
+        && invAfter.ledgerId == ledgerId
+        && invAfter.ownerUid == ownerUid
+        && invAfter.status == 'ACTIVE'
+        && invAfter.expiresAtMs > request.time.toMillis();
+    }
+
+    function isInviteRevokedAfter(ledgerId, inviteCode) {
+      let invAfter = getAfter(/databases/$(database)/documents/ledger_invites/$(inviteCode)).data;
+      return invAfter.ledgerId == ledgerId && invAfter.status == 'REVOKED';
+    }
+
+    function isValidSharedLedgerCreate(data, ledgerId) {
+      return isValidId(ledgerId)
+        && isValidSharedLedgerBody(data)
+        && data.ownerUid == request.auth.uid
+        && data.memberUids.size() == 1
+        && data.memberUids[0] == request.auth.uid
+        && data.memberNames.keys().hasAll([request.auth.uid])
+        && data.memberNames.keys().hasOnly([request.auth.uid])
+        && isNonEmptyString(data.memberNames[request.auth.uid], 60)
+        && data.lendCount == 0
+        && data.borrowCount == 0
+        && data.settledCount == 0
+        && data.reversalCount == 0
+        && data.entrySeq == 0
+        && !('lastEntryId' in data)
+        && data.totalLentCents == 0
+        && data.totalBorrowedCents == 0
+        && data.netSettlementDeltaCents == 0
+        && data.netBalanceCents == 0
+        && data.status == 'active'
+        && !('lastJoinedAt' in data)
+        && isNewActiveInviteBound(ledgerId, request.auth.uid, data.inviteCode);
+    }
+
+    function isActiveUnexpiredInviteForJoin(ledgerId, ownerUid, inviteCode) {
+      let inv = get(/databases/$(database)/documents/ledger_invites/$(inviteCode)).data;
+      return inv.ledgerId == ledgerId
+        && inv.ownerUid == ownerUid
+        && inv.status == 'ACTIVE'
+        && request.time.toMillis() < inv.expiresAtMs;
+    }
+
+    function isLedgerJoinAction(ledgerId) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      return next.diff(prev).affectedKeys().hasOnly(['memberUids', 'memberNames', 'lastJoinedAt'])
+        && !(request.auth.uid in prev.memberUids)
+        && prev.memberUids.size() < 10
+        && next.lastJoinedAt == request.time
+        && next.memberUids is list
+        && next.memberUids.size() == prev.memberUids.size() + 1
+        && next.memberUids.hasAll(prev.memberUids)
+        && (request.auth.uid in next.memberUids)
+        && next.memberNames is map
+        && next.memberNames.size() <= 10
+        && (request.auth.uid in next.memberNames)
+        && next.memberNames.diff(prev.memberNames).affectedKeys().hasOnly([request.auth.uid])
+        && isNonEmptyString(next.memberNames[request.auth.uid], 60)
+        && isActiveUnexpiredInviteForJoin(ledgerId, prev.ownerUid, prev.inviteCode);
+    }
+
+    function isLedgerLeaveAction() {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let nameDiff = next.memberNames.diff(prev.memberNames);
+      return next.diff(prev).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAtMs'])
+        && request.auth.uid != prev.ownerUid
+        && (request.auth.uid in prev.memberUids)
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs
+        && next.memberUids is list
+        && next.memberUids.size() == prev.memberUids.size() - 1
+        && !(request.auth.uid in next.memberUids)
+        && prev.memberUids.hasAll(next.memberUids)
+        && next.memberNames is map
+        && !(request.auth.uid in next.memberNames)
+        && nameDiff.removedKeys().hasOnly([request.auth.uid])
+        && nameDiff.addedKeys().size() == 0
+        && nameDiff.changedKeys().size() == 0;
+    }
+
+    function isLedgerReminderUpdateAction() {
+      let prev = resource.data;
+      let next = request.resource.data;
+      return next.diff(prev).affectedKeys().hasOnly(['reminderIntervalDays', 'nextReminderAtMs', 'updatedAtMs'])
+        && (request.auth.uid in prev.memberUids)
+        && next.reminderIntervalDays is int && next.reminderIntervalDays >= 1 && next.reminderIntervalDays <= 90
+        && next.nextReminderAtMs is int && next.nextReminderAtMs >= 0
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs;
+    }
+
+    function isLedgerOwnerMetadataUpdateAction() {
+      let prev = resource.data;
+      let next = request.resource.data;
+      return request.auth.uid == prev.ownerUid
+        && next.diff(prev).affectedKeys().hasOnly(['title', 'friendName', 'updatedAtMs'])
+        && isNonEmptyString(next.title, 80)
+        && isNonEmptyString(next.friendName, 80)
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs;
+    }
+
+    function isLedgerOwnerRemoveMemberAction(ledgerId) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let diffKeys = next.diff(prev).affectedKeys();
+      let nameDiff = next.memberNames.diff(prev.memberNames);
+      return request.auth.uid == prev.ownerUid
+        && diffKeys.hasOnly(['memberUids', 'memberNames', 'inviteCode', 'updatedAtMs'])
+        && prev.memberUids.size() > 1
+        && next.memberUids is list
+        && next.memberUids.size() == prev.memberUids.size() - 1
+        && (prev.ownerUid in next.memberUids)
+        && prev.memberUids.hasAll(next.memberUids)
+        && next.memberNames is map
+        && next.memberNames.keys().hasOnly(next.memberUids)
+        && nameDiff.removedKeys().size() <= 1
+        && nameDiff.addedKeys().size() == 0
+        && nameDiff.changedKeys().size() == 0
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs
+        && isInviteRevokedAfter(ledgerId, prev.inviteCode)
+        && (
+          !('inviteCode' in diffKeys)
+            ? next.inviteCode == prev.inviteCode
+            : (isValidInviteCode(next.inviteCode)
+              && next.inviteCode != prev.inviteCode
+              && isNewActiveInviteBound(ledgerId, prev.ownerUid, next.inviteCode))
+        );
+    }
+
+    function isLedgerOwnerRotateInviteAction(ledgerId) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      return request.auth.uid == prev.ownerUid
+        && next.diff(prev).affectedKeys().hasOnly(['inviteCode', 'updatedAtMs'])
+        && isValidInviteCode(next.inviteCode)
+        && next.inviteCode != prev.inviteCode
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs
+        && isInviteRevokedAfter(ledgerId, prev.inviteCode)
+        && isNewActiveInviteBound(ledgerId, prev.ownerUid, next.inviteCode);
+    }
+
+    function isLedgerOwnerArchiveAction(ledgerId) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      return request.auth.uid == prev.ownerUid
+        && next.diff(prev).affectedKeys().hasOnly(['status', 'updatedAtMs'])
+        && next.status == 'archived'
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs
+        && isInviteRevokedAfter(ledgerId, prev.inviteCode);
+    }
+
+    function isCanonicalOwnerLend(entry, ownerUid) {
+      return (entry.entryType == 'lend' && entry.createdByUid == ownerUid)
+        || (entry.entryType == 'borrow' && entry.createdByUid != ownerUid);
+    }
+
+    function isCanonicalOwnerBorrow(entry, ownerUid) {
+      return (entry.entryType == 'borrow' && entry.createdByUid == ownerUid)
+        || (entry.entryType == 'lend' && entry.createdByUid != ownerUid);
+    }
+
+    function isExactNormalDelta(entry) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let amt = entry.amountCents;
+      return next.reversalCount == prev.reversalCount
+        && (
+          isCanonicalOwnerLend(entry, prev.ownerUid)
+            ? (entry.netDeltaCents == amt
+              && next.lendCount == prev.lendCount + 1
+              && next.borrowCount == prev.borrowCount
+              && next.settledCount == prev.settledCount
+              && next.totalLentCents == prev.totalLentCents + amt
+              && next.totalBorrowedCents == prev.totalBorrowedCents
+              && next.netSettlementDeltaCents == prev.netSettlementDeltaCents
+              && next.netBalanceCents == prev.netBalanceCents + amt)
+          : isCanonicalOwnerBorrow(entry, prev.ownerUid)
+            ? (entry.netDeltaCents == -amt
+              && next.lendCount == prev.lendCount
+              && next.borrowCount == prev.borrowCount + 1
+              && next.settledCount == prev.settledCount
+              && next.totalLentCents == prev.totalLentCents
+              && next.totalBorrowedCents == prev.totalBorrowedCents + amt
+              && next.netSettlementDeltaCents == prev.netSettlementDeltaCents
+              && next.netBalanceCents == prev.netBalanceCents - amt)
+          : (entry.entryType == 'settlement' && prev.netBalanceCents > 0)
+            ? (amt <= prev.netBalanceCents
+              && entry.netDeltaCents == -amt
+              && next.lendCount == prev.lendCount
+              && next.borrowCount == prev.borrowCount
+              && next.settledCount == prev.settledCount + 1
+              && next.totalLentCents == prev.totalLentCents
+              && next.totalBorrowedCents == prev.totalBorrowedCents
+              && next.netSettlementDeltaCents == prev.netSettlementDeltaCents - amt
+              && next.netBalanceCents == prev.netBalanceCents - amt)
+          : (entry.entryType == 'settlement' && prev.netBalanceCents < 0)
+            ? (amt <= -prev.netBalanceCents
+              && entry.netDeltaCents == amt
+              && next.lendCount == prev.lendCount
+              && next.borrowCount == prev.borrowCount
+              && next.settledCount == prev.settledCount + 1
+              && next.totalLentCents == prev.totalLentCents
+              && next.totalBorrowedCents == prev.totalBorrowedCents
+              && next.netSettlementDeltaCents == prev.netSettlementDeltaCents + amt
+              && next.netBalanceCents == prev.netBalanceCents + amt)
+          : false
+        );
+    }
+
+    function isExactReversalDelta(revEntry, orig) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let amt = orig.amountCents;
+      return revEntry.amountCents == amt
+        && revEntry.netDeltaCents == -orig.netDeltaCents
+        && next.reversalCount == prev.reversalCount + 1
+        && (
+          isCanonicalOwnerLend(orig, prev.ownerUid)
+            ? (next.lendCount == prev.lendCount - 1
+              && next.borrowCount == prev.borrowCount
+              && next.settledCount == prev.settledCount
+              && next.totalLentCents == prev.totalLentCents - amt
+              && next.totalBorrowedCents == prev.totalBorrowedCents
+              && next.netSettlementDeltaCents == prev.netSettlementDeltaCents
+              && next.netBalanceCents == prev.netBalanceCents - amt)
+          : isCanonicalOwnerBorrow(orig, prev.ownerUid)
+            ? (next.lendCount == prev.lendCount
+              && next.borrowCount == prev.borrowCount - 1
+              && next.settledCount == prev.settledCount
+              && next.totalLentCents == prev.totalLentCents
+              && next.totalBorrowedCents == prev.totalBorrowedCents - amt
+              && next.netSettlementDeltaCents == prev.netSettlementDeltaCents
+              && next.netBalanceCents == prev.netBalanceCents + amt)
+          : orig.entryType == 'settlement'
+            ? (next.lendCount == prev.lendCount
+              && next.borrowCount == prev.borrowCount
+              && next.settledCount == prev.settledCount - 1
+              && next.totalLentCents == prev.totalLentCents
+              && next.totalBorrowedCents == prev.totalBorrowedCents
+              && next.netSettlementDeltaCents == prev.netSettlementDeltaCents - orig.netDeltaCents
+              && next.netBalanceCents == prev.netBalanceCents - orig.netDeltaCents)
+          : false
+        );
+    }
+
+    function isExactReversalActivityMatch(ledgerId, revEntry, revEntryId) {
+      let orig = get(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/entries/$(revEntry.reversesEntryId)).data;
+      let lockAfter = getAfter(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/reversals/$(revEntry.reversesEntryId)).data;
+      return ('reversesEntryId' in revEntry)
+        && isValidId(revEntry.reversesEntryId)
+        && revEntry.reversesEntryId != revEntryId
+        && orig.ledgerId == ledgerId
+        && orig.entryType in ['lend', 'borrow', 'settlement']
+        && (request.auth.uid == orig.createdByUid || request.auth.uid == resource.data.ownerUid)
+        && !exists(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/reversals/$(revEntry.reversesEntryId))
+        && lockAfter.ledgerId == ledgerId
+        && lockAfter.originalEntryId == revEntry.reversesEntryId
+        && lockAfter.reversalEntryId == revEntryId
+        && lockAfter.reversedByUid == request.auth.uid
+        && isExactReversalDelta(revEntry, orig);
+    }
+
+    function isLedgerActivityBoundToEntry(ledgerId, entryId) {
+      let entryAfter = getAfter(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/entries/$(entryId)).data;
+      return !exists(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/entries/$(entryId))
+        && entryAfter.ledgerId == ledgerId
+        && entryAfter.createdByUid == request.auth.uid
+        && (
+          entryAfter.entryType == 'reversal'
+            ? isExactReversalActivityMatch(ledgerId, entryAfter, entryId)
+            : (entryAfter.entryType in ['lend', 'borrow', 'settlement'] && isExactNormalDelta(entryAfter))
+        );
+    }
+
+    function isLedgerMemberActivityAction(ledgerId) {
+      let prev = resource.data;
+      let next = request.resource.data;
+      return (request.auth.uid in prev.memberUids)
+        && next.diff(prev).affectedKeys().hasOnly([
+          'lendCount', 'borrowCount', 'settledCount', 'reversalCount',
+          'totalLentCents', 'totalBorrowedCents', 'netSettlementDeltaCents',
+          'netBalanceCents', 'nextReminderAtMs', 'entrySeq', 'lastEntryId', 'updatedAtMs'
+        ])
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs
+        && next.nextReminderAtMs is int && next.nextReminderAtMs >= 0
+        && next.entrySeq is int && next.entrySeq == prev.entrySeq + 1 && next.entrySeq <= 300000
+        && next.lendCount is int && next.lendCount >= 0 && next.lendCount <= 100000
+        && next.borrowCount is int && next.borrowCount >= 0 && next.borrowCount <= 100000
+        && next.settledCount is int && next.settledCount >= 0 && next.settledCount <= 100000
+        && next.reversalCount is int && next.reversalCount >= 0 && next.reversalCount <= 100000
+        && next.totalLentCents is int && next.totalLentCents >= 0 && next.totalLentCents <= 1000000000
+        && next.totalBorrowedCents is int && next.totalBorrowedCents >= 0 && next.totalBorrowedCents <= 1000000000
+        && next.netSettlementDeltaCents is int && next.netSettlementDeltaCents >= -1000000000 && next.netSettlementDeltaCents <= 1000000000
+        && next.netBalanceCents is int && next.netBalanceCents >= -1000000000 && next.netBalanceCents <= 1000000000
+        && next.netBalanceCents == (next.totalLentCents - next.totalBorrowedCents + next.netSettlementDeltaCents)
+        && ('lastEntryId' in next)
+        && isValidId(next.lastEntryId)
+        && (!('lastEntryId' in prev) || next.lastEntryId != prev.lastEntryId)
+        && isLedgerActivityBoundToEntry(ledgerId, next.lastEntryId);
+    }
+
+    function isValidSharedLedgerUpdate(ledgerId) {
+      let diffKeys = request.resource.data.diff(resource.data).affectedKeys();
+      return resource.data.status == 'active'
+        && (
+          ('lastEntryId' in diffKeys) ? isLedgerMemberActivityAction(ledgerId)
+          : ('lastJoinedAt' in diffKeys) ? isLedgerJoinAction(ledgerId)
+          : ('status' in diffKeys) ? isLedgerOwnerArchiveAction(ledgerId)
+          : ('memberUids' in diffKeys) ? (
+              request.auth.uid == resource.data.ownerUid
+                ? isLedgerOwnerRemoveMemberAction(ledgerId)
+                : isLedgerLeaveAction()
+            )
+          : ('inviteCode' in diffKeys) ? isLedgerOwnerRotateInviteAction(ledgerId)
+          : (('title' in diffKeys) || ('friendName' in diffKeys)) ? isLedgerOwnerMetadataUpdateAction()
+          : (('reminderIntervalDays' in diffKeys) || ('nextReminderAtMs' in diffKeys)) ? isLedgerReminderUpdateAction()
+          : false
+        );
+    }
+
+    function isValidLedgerEntryShape(data, ledgerId) {
+      return data.keys().hasAll([
+          'ledgerId', 'memberUids', 'createdByUid', 'createdByName',
+          'entryType', 'amountCents', 'netDeltaCents', 'note',
+          'occurredAtMs', 'createdAtMs'
+        ])
+        && data.keys().hasOnly([
+          'ledgerId', 'memberUids', 'createdByUid', 'createdByName',
+          'entryType', 'amountCents', 'netDeltaCents', 'reversesEntryId',
+          'note', 'occurredAtMs', 'createdAtMs'
+        ])
+        && data.ledgerId == ledgerId
+        && data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 10
+        && data.createdByUid == request.auth.uid
+        && isNonEmptyString(data.createdByName, 80)
+        && data.entryType in ['lend', 'borrow', 'settlement', 'reversal']
+        && data.amountCents is int && data.amountCents > 0 && data.amountCents <= 1000000000
+        && data.netDeltaCents is int
+        && (data.netDeltaCents == data.amountCents || data.netDeltaCents == -data.amountCents)
+        && data.note is string && data.note.size() <= 240
+        && data.occurredAtMs is int && data.occurredAtMs > 0
+        && data.createdAtMs is int && data.createdAtMs > 0;
+    }
+
+    function isValidReversalEntryBinding(data, ledgerId, entryId, parentBefore) {
+      let orig = get(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/entries/$(data.reversesEntryId)).data;
+      let lockAfter = getAfter(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/reversals/$(data.reversesEntryId)).data;
+      return orig.ledgerId == ledgerId
+        && orig.entryType in ['lend', 'borrow', 'settlement']
+        && (request.auth.uid == orig.createdByUid || request.auth.uid == parentBefore.ownerUid)
+        && data.amountCents == orig.amountCents
+        && data.netDeltaCents == -orig.netDeltaCents
+        && lockAfter.ledgerId == ledgerId
+        && lockAfter.originalEntryId == data.reversesEntryId
+        && lockAfter.reversalEntryId == entryId
+        && lockAfter.reversedByUid == request.auth.uid;
+    }
+
+    function isValidLedgerEntryCreate(data, ledgerId, entryId) {
+      let parentBefore = get(/databases/$(database)/documents/shared_ledgers/$(ledgerId)).data;
+      let parentAfter = getAfter(/databases/$(database)/documents/shared_ledgers/$(ledgerId)).data;
+      let isNormal = data.entryType in ['lend', 'borrow', 'settlement']
+        && !('reversesEntryId' in data);
+      let isReversal = data.entryType == 'reversal'
+        && ('reversesEntryId' in data)
+        && isValidId(data.reversesEntryId)
+        && data.reversesEntryId != entryId
+        && isValidReversalEntryBinding(data, ledgerId, entryId, parentBefore);
+      return parentBefore.status == 'active'
+        && (request.auth.uid in parentBefore.memberUids)
+        && data.memberUids == parentBefore.memberUids
+        && parentAfter.status == 'active'
+        && parentAfter.lastEntryId == entryId
+        && parentAfter.entrySeq == parentBefore.entrySeq + 1
+        && (isNormal || isReversal);
+    }
+
+    function isValidReversalLock(data, ledgerId, originalEntryId) {
+      return data.keys().hasAll([
+          'ledgerId', 'originalEntryId', 'reversalEntryId', 'reversedByUid', 'createdAtMs'
+        ])
+        && data.keys().hasOnly([
+          'ledgerId', 'originalEntryId', 'reversalEntryId', 'reversedByUid', 'createdAtMs'
+        ])
+        && data.ledgerId == ledgerId
+        && data.originalEntryId == originalEntryId
+        && isValidId(data.reversalEntryId)
+        && data.reversalEntryId != originalEntryId
+        && data.reversedByUid == request.auth.uid
+        && data.createdAtMs is int && data.createdAtMs > 0;
+    }
+
+    function isReversalLockBoundToEntryAndParent(ledgerId, originalEntryId, reversalEntryId) {
+      let revEntry = getAfter(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/entries/$(reversalEntryId)).data;
+      let parentAfter = getAfter(/databases/$(database)/documents/shared_ledgers/$(ledgerId)).data;
+      return exists(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/entries/$(originalEntryId))
+        && !exists(/databases/$(database)/documents/shared_ledgers/$(ledgerId)/entries/$(reversalEntryId))
+        && parentAfter.status == 'active'
+        && (request.auth.uid in parentAfter.memberUids)
+        && parentAfter.lastEntryId == reversalEntryId
+        && revEntry.ledgerId == ledgerId
+        && revEntry.entryType == 'reversal'
+        && revEntry.reversesEntryId == originalEntryId
+        && revEntry.createdByUid == request.auth.uid;
+    }
+
+    function isValidLedgerInvite(data, inviteCode) {
+      return isValidInviteCode(inviteCode)
+        && data.keys().hasAll([
+          'ledgerId', 'ownerUid', 'title', 'status', 'expiresAtMs', 'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'ledgerId', 'ownerUid', 'title', 'status', 'expiresAtMs', 'createdAtMs', 'updatedAtMs'
+        ])
+        && isValidId(data.ledgerId) && data.ledgerId.size() <= 64
+        && isNonEmptyString(data.ownerUid, 128)
+        && isNonEmptyString(data.title, 80)
+        && data.status in ['ACTIVE', 'REVOKED']
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs
+        && data.expiresAtMs is int
+        && data.expiresAtMs > data.createdAtMs
+        && data.expiresAtMs <= data.createdAtMs + maxInviteTtlMs();
+    }
+
+    function isLedgerInviteBoundToParentAfter(ledgerId, inviteCode) {
+      let parentAfter = getAfter(/databases/$(database)/documents/shared_ledgers/$(ledgerId)).data;
+      return parentAfter.ownerUid == request.auth.uid
+        && parentAfter.inviteCode == inviteCode
+        && parentAfter.status == 'active';
+    }
+
+    // =========================================================================
+    // 6. COLLECTION MATCH RULES
+    // =========================================================================
+
     match /users/{userId} {
-      allow get: if isOwner(userId);
+      allow get: if isVerifiedOwner(userId);
       allow list: if false;
-      allow create: if isOwner(userId)
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
-      allow update: if isOwner(userId)
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAtMs == existing().createdAtMs
-        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
-      allow delete: if isOwner(userId);
+        && incoming().updatedAtMs >= existing().updatedAtMs
+        && (!('updatedAt' in incoming().diff(existing()).affectedKeys()) || incoming().updatedAt == request.time);
+      allow delete: if isVerifiedOwner(userId)
+        && !existsAfter(/databases/$(database)/documents/user_directory/$(userId));
 
       match /categories/{categoryId} {
-        allow get, list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidCategory(incoming());
-        allow update: if isOwner(userId)
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(categoryId)
+          && isValidCategory(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(categoryId)
           && isValidCategory(incoming())
-          && incoming().createdAtMs == existing().createdAtMs;
-        allow delete: if isOwner(userId);
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
       }
 
       match /expenses/{expenseId} {
-        allow get, list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidExpense(incoming());
-        allow update: if isOwner(userId)
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(expenseId)
+          && isValidExpense(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(expenseId)
           && isValidExpense(incoming())
-          && incoming().createdAtMs == existing().createdAtMs;
-        allow delete: if isOwner(userId);
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
+      }
+
+      match /preferences/{prefId} {
+        allow get: if isVerifiedOwner(userId) && prefId == 'settings';
+        allow list: if false;
+        allow create: if isVerifiedOwner(userId)
+          && prefId == 'settings'
+          && isValidPreferencesSettings(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && prefId == 'settings'
+          && isValidPreferencesSettings(incoming())
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId) && prefId == 'settings';
+      }
+
+      match /income/{incomeId} {
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(incomeId)
+          && isValidEncryptedIncome(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(incomeId)
+          && isValidEncryptedIncome(incoming())
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
+      }
+
+      match /budgets/{budgetId} {
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(budgetId)
+          && isValidEncryptedBudget(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(budgetId)
+          && isValidEncryptedBudget(incoming())
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
+      }
+
+      match /recurring_transactions/{recurringId} {
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(recurringId)
+          && isValidEncryptedRecurring(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(recurringId)
+          && isValidEncryptedRecurring(incoming())
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
+      }
+
+      match /notifications/{notificationId} {
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(notificationId)
+          && isValidEncryptedNotification(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(notificationId)
+          && isValidEncryptedNotification(incoming())
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
+      }
+
+      match /analytics_monthly/{monthKey} {
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidEncryptedAnalyticsMonthly(incoming(), monthKey);
+        allow update: if isVerifiedOwner(userId)
+          && isValidEncryptedAnalyticsMonthly(incoming(), monthKey)
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
       }
 
       match /friends/{friendId} {
-        allow get, list: if isOwner(userId);
+        // Strictly owner-only read isolation (no cross-user tx.get allowed)
+        allow get, list: if isVerifiedOwner(userId);
 
         allow create: if
-          // Owner creates their own E2EE manual contact
-          (isOwner(userId)
+          // 1) Owner creates own E2EE manual contact
+          (isVerifiedOwner(userId)
             && friendId.matches('^cnt_[A-Za-z0-9_-]{8,40}$')
             && isValidManualContact(incoming(), userId))
-          // Owner creates a registered friend record backed by an accepted friend request
-          || (isOwner(userId)
+          // 2) Recipient creates own reg_{fromUid} atomically during PENDING -> ACCEPTED
+          || (isVerifiedOwner(userId)
             && incoming().contactType == 'REGISTERED'
             && isNonEmptyString(incoming().linkedUid, 128)
             && incoming().linkedUid != userId
             && friendId == ('reg_' + incoming().linkedUid)
             && isValidRegisteredFriend(incoming(), incoming().linkedUid)
-            && getAfter(/databases/$(database)/documents/friend_requests/$(deterministicRequestId(userId, incoming().linkedUid))).data.status == 'ACCEPTED')
-          // Counterparty recipient creates reciprocal registered friend entry atomically when accepting
-          || (isSignedIn()
+            && isRecipientOwnFriendCreateValid(userId, incoming().linkedUid))
+          // 3) Recipient creates sender's reciprocal reg_{toUid} atomically during PENDING -> ACCEPTED
+          || (isVerifiedUser()
             && request.auth.uid != userId
             && friendId == ('reg_' + request.auth.uid)
             && isValidRegisteredFriend(incoming(), request.auth.uid)
-            && getAfter(/databases/$(database)/documents/friend_requests/$(deterministicRequestId(userId, request.auth.uid))).data.status == 'ACCEPTED'
-            && getAfter(/databases/$(database)/documents/friend_requests/$(deterministicRequestId(userId, request.auth.uid))).data.toUid == request.auth.uid);
+            && isRecipientCounterpartyFriendCreateValid(userId, request.auth.uid));
 
-        allow update: if isOwner(userId)
+        allow update: if isVerifiedOwner(userId)
           && incoming().createdAtMs == existing().createdAtMs
           && incoming().updatedAtMs >= existing().updatedAtMs
           && incoming().contactType == existing().contactType
           && ((existing().contactType == 'MANUAL_CONTACT' && isValidManualContact(incoming(), userId))
-            || (existing().contactType == 'REGISTERED' && isValidRegisteredFriend(incoming(), existing().linkedUid)));
+            || (existing().contactType == 'REGISTERED'
+              && isValidRegisteredFriend(incoming(), existing().linkedUid)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'legacyContactId', 'updatedAtMs'
+              ])));
 
-        allow delete: if isOwner(userId)
-          || (isSignedIn()
-            && request.auth.uid != userId
-            && friendId == ('reg_' + request.auth.uid)
-            && existing().contactType == 'REGISTERED'
-            && existing().linkedUid == request.auth.uid);
+        allow delete: if
+          // Owner deletes own manual contact
+          (isVerifiedOwner(userId) && existing().contactType == 'MANUAL_CONTACT')
+          // Symmetric 3-doc atomic unfriend (both reg_* docs + ACCEPTED request deleted together)
+          || (existing().contactType == 'REGISTERED'
+            && isNonEmptyString(existing().linkedUid, 128)
+            && friendId == ('reg_' + existing().linkedUid)
+            && (isVerifiedOwner(userId) || (isVerifiedUser() && request.auth.uid == existing().linkedUid))
+            && !existsAfter(/databases/$(database)/documents/users/$(existing().linkedUid)/friends/$('reg_' + userId))
+            && !existsAfter(/databases/$(database)/documents/friend_requests/$(deterministicRequestId(userId, existing().linkedUid))));
       }
     }
 
     match /user_directory/{userId} {
-      allow get: if isOwner(userId) || (isSignedIn() && resource.data.discoverabilityEnabled == true);
-      allow list: if isSignedIn() && resource.data.discoverabilityEnabled == true;
-      allow create, update: if isOwner(userId)
+      allow get: if isVerifiedOwner(userId)
+        || (isVerifiedUser() && resource != null && resource.data.discoverabilityEnabled == true);
+      allow list: if isVerifiedUser() && resource.data.discoverabilityEnabled == true;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
         && isValidDirectoryProfile(incoming(), userId)
-        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time);
-      allow delete: if isOwner(userId);
+        && (!('updatedAt' in incoming()) || incoming().updatedAt == request.time)
+        && isDirectoryUsernameConsistentOnCreate(incoming(), userId);
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDirectoryProfile(incoming(), userId)
+        && incoming().updatedAtMs >= existing().updatedAtMs
+        && (!('updatedAt' in incoming().diff(existing()).affectedKeys()) || incoming().updatedAt == request.time)
+        && isDirectoryUsernameConsistentOnUpdate(existing(), incoming(), userId);
+      allow delete: if isVerifiedOwner(userId)
+        && (!('username' in existing())
+          || !existsAfter(/databases/$(database)/documents/usernames/$(existing().username)));
+    }
+
+    match /usernames/{handle} {
+      // Null-safe get allows availability checks on unclaimed handles without exposing private UIDs
+      allow get: if isVerifiedUser()
+        && isValidUsername(handle)
+        && (resource == null
+          || resource.data.uid == request.auth.uid
+          || resource.data.discoverabilityEnabled == true);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidUsernameClaim(incoming(), handle)
+        && isUsernameAlignedWithDirectory(handle, request.auth.uid, incoming().discoverabilityEnabled);
+      allow update: if isVerifiedUser()
+        && existing().uid == request.auth.uid
+        && isValidUsernameClaim(incoming(), handle)
+        && incoming().uid == existing().uid
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().updatedAtMs >= existing().updatedAtMs
+        && incoming().diff(existing()).affectedKeys().hasOnly(['discoverabilityEnabled', 'updatedAtMs'])
+        && isUsernameAlignedWithDirectory(handle, request.auth.uid, incoming().discoverabilityEnabled);
+      allow delete: if isVerifiedUser()
+        && existing().uid == request.auth.uid
+        && isUsernameReleasedFromDirectory(handle, existing().uid);
     }
 
     match /friend_requests/{requestId} {
-      allow get, list: if isSignedIn() && (request.auth.uid in resource.data.participantUids);
+      // Null-safe get for first-time tx.get() by either deterministic participant (zero oracle for outsiders)
+      allow get: if isVerifiedUser()
+        && ((resource != null && (request.auth.uid in resource.data.participantUids))
+          || (resource == null && isRequestIdParticipant(requestId)));
+      allow list: if isVerifiedUser()
+        && (request.auth.uid in resource.data.participantUids);
 
-      allow create: if isSignedIn()
+      allow create: if isVerifiedUser()
         && isValidFriendRequest(incoming(), requestId)
         && incoming().fromUid == request.auth.uid
         && incoming().status == 'PENDING'
-        && !exists(/databases/$(database)/documents/users/$(request.auth.uid)/friends/$('reg_' + incoming().toUid));
+        && !exists(/databases/$(database)/documents/users/$(incoming().fromUid)/friends/$('reg_' + incoming().toUid))
+        && !exists(/databases/$(database)/documents/users/$(incoming().toUid)/friends/$('reg_' + incoming().fromUid));
 
-      allow update: if isSignedIn()
+      allow update: if isVerifiedUser()
         && isValidFriendRequest(incoming(), requestId)
         && incoming().createdAtMs == existing().createdAtMs
         && incoming().updatedAtMs >= existing().updatedAtMs
         && incoming().participantUids == existing().participantUids
         && (
-          // Recipient accepts or rejects a pending request
+          // Recipient accepts (requiring BOTH reciprocal reg_* docs atomically) or rejects a pending request
           (existing().status == 'PENDING'
             && existing().toUid == request.auth.uid
             && incoming().fromUid == existing().fromUid
             && incoming().toUid == existing().toUid
-            && incoming().status in ['ACCEPTED', 'REJECTED'])
+            && (
+              incoming().status == 'REJECTED'
+              || (incoming().status == 'ACCEPTED'
+                && areBothReciprocalFriendsValidAfterAccept(existing().fromUid, existing().toUid))
+            ))
           // Sender cancels their own pending request
           || (existing().status == 'PENDING'
             && existing().fromUid == request.auth.uid
@@ -463,25 +1244,31 @@ service cloud.firestore {
           || (existing().status in ['REJECTED', 'CANCELLED']
             && incoming().fromUid == request.auth.uid
             && incoming().toUid in existing().participantUids
-            && incoming().status == 'PENDING')
+            && incoming().status == 'PENDING'
+            && !exists(/databases/$(database)/documents/users/$(incoming().fromUid)/friends/$('reg_' + incoming().toUid))
+            && !exists(/databases/$(database)/documents/users/$(incoming().toUid)/friends/$('reg_' + incoming().fromUid)))
         );
 
-      allow delete: if isSignedIn()
+      allow delete: if isVerifiedUser()
         && (request.auth.uid in existing().participantUids)
-        && existing().status == 'ACCEPTED';
+        && existing().status == 'ACCEPTED'
+        && !existsAfter(/databases/$(database)/documents/users/$(existing().fromUid)/friends/$('reg_' + existing().toUid))
+        && !existsAfter(/databases/$(database)/documents/users/$(existing().toUid)/friends/$('reg_' + existing().fromUid));
     }
 
     match /account_link_tokens/{tokenId} {
-      allow get: if isSignedIn();
+      allow get: if isVerifiedUser() && tokenId.matches('^[A-Za-z0-9_-]{24,64}$');
       allow list: if false;
 
-      allow create: if isSignedIn()
+      allow create: if isVerifiedUser()
         && isValidAccountLinkToken(incoming(), tokenId)
         && incoming().ownerUid == request.auth.uid
         && incoming().status == 'ACTIVE'
+        && incoming().expiresAtMs > request.time.toMillis()
+        && incoming().expiresAtMs <= request.time.toMillis() + maxInviteTtlMs()
         && !('redeemedByUid' in incoming());
 
-      allow update: if isSignedIn()
+      allow update: if isVerifiedUser()
         && isValidAccountLinkToken(incoming(), tokenId)
         && incoming().ownerUid == existing().ownerUid
         && incoming().ownerDisplayName == existing().ownerDisplayName
@@ -490,23 +1277,26 @@ service cloud.firestore {
         && incoming().expiresAtMs == existing().expiresAtMs
         && incoming().updatedAtMs >= existing().updatedAtMs
         && (
-          // Owner revokes an active token (never overwrites already-redeemed tokens)
+          // Owner revokes an active token (allowed even after expiry; never overwrites REDEEMED)
           (existing().ownerUid == request.auth.uid
             && existing().status == 'ACTIVE'
             && incoming().status == 'REVOKED'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAtMs'])
             && !('redeemedByUid' in incoming()))
           // Non-owner redeems an active, unexpired token
           || (existing().ownerUid != request.auth.uid
             && existing().status == 'ACTIVE'
             && request.time.toMillis() < existing().expiresAtMs
             && incoming().status == 'REDEEMED'
-            && incoming().redeemedByUid == request.auth.uid)
+            && incoming().redeemedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedByUid', 'updatedAtMs']))
         );
 
-      allow delete: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      // Immutable audit trail: tokens are revoked/expired, never deleted
+      allow delete: if false;
     }
 
-    // Server-only HMAC phone discovery index and per-user rate limit buckets (Cloud Functions Admin SDK only)
+    // Legacy server-only collections locked permanently on Spark
     match /phone_index/{hmacKey} {
       allow read, write: if false;
     }
@@ -516,28 +1306,187 @@ service cloud.firestore {
     }
 
     match /shared_ledgers/{ledgerId} {
-      allow get, list: if isMember(resource.data);
-      allow create: if isSignedIn() && isValidSharedLedgerCreate(incoming());
-      allow update: if isSignedIn() && (isLedgerJoinAction() || isLedgerMemberActivityAction());
-      allow delete: if isSignedIn() && existing().ownerUid == request.auth.uid;
+      allow get: if isVerifiedUser() && resource != null && isMember(resource.data);
+      allow list: if isVerifiedUser() && (request.auth.uid in resource.data.memberUids);
+      allow create: if isVerifiedUser() && isValidSharedLedgerCreate(incoming(), ledgerId);
+      allow update: if isVerifiedUser()
+        && isValidId(ledgerId)
+        && isValidSharedLedgerUpdate(ledgerId);
+      // Delete allowed ONLY when strictly empty (entrySeq == 0 proves zero entries & zero reversals ever existed)
+      allow delete: if isVerifiedOwner(existing().ownerUid)
+        && isValidId(ledgerId)
+        && existing().memberUids.size() == 1
+        && existing().memberUids[0] == existing().ownerUid
+        && existing().entrySeq == 0
+        && existing().lendCount == 0
+        && existing().borrowCount == 0
+        && existing().settledCount == 0
+        && existing().reversalCount == 0
+        && !('lastEntryId' in existing())
+        && isInviteRevokedAfter(ledgerId, existing().inviteCode);
 
       match /entries/{entryId} {
-        allow get, list: if isParentLedgerMember(ledgerId);
-        allow create: if isSignedIn() && isValidLedgerEntry(incoming(), ledgerId);
-        allow update: if false;
-        allow delete: if isSignedIn()
-          && get(/databases/$(database)/documents/shared_ledgers/$(ledgerId)).data.ownerUid == request.auth.uid;
+        allow get, list: if isVerifiedParentLedgerMember(ledgerId);
+        allow create: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(entryId)
+          && isValidLedgerEntryShape(incoming(), ledgerId)
+          && isValidLedgerEntryCreate(incoming(), ledgerId, entryId);
+        allow update, delete: if false;
+      }
+
+      match /reversals/{originalEntryId} {
+        allow get, list: if isVerifiedParentLedgerMember(ledgerId);
+        allow create: if isVerifiedUser()
+          && isValidId(ledgerId)
+          && isValidId(originalEntryId)
+          && isValidReversalLock(incoming(), ledgerId, originalEntryId)
+          && isReversalLockBoundToEntryAndParent(ledgerId, originalEntryId, incoming().reversalEntryId);
+        allow update, delete: if false;
       }
     }
 
     match /ledger_invites/{inviteCode} {
-      allow get: if isSignedIn();
+      allow get: if isVerifiedUser() && isValidInviteCode(inviteCode);
       allow list: if false;
-      allow create: if isSignedIn()
+      allow create: if isVerifiedUser()
         && isValidLedgerInvite(incoming(), inviteCode)
-        && existsAfter(/databases/$(database)/documents/shared_ledgers/$(incoming().ledgerId));
-      allow update: if false;
-      allow delete: if isSignedIn() && existing().ownerUid == request.auth.uid;
+        && incoming().ownerUid == request.auth.uid
+        && incoming().status == 'ACTIVE'
+        && incoming().expiresAtMs > request.time.toMillis()
+        && incoming().expiresAtMs <= request.time.toMillis() + maxInviteTtlMs()
+        && isLedgerInviteBoundToParentAfter(incoming().ledgerId, inviteCode);
+      allow update: if isVerifiedUser()
+        && isValidLedgerInvite(incoming(), inviteCode)
+        && existing().ownerUid == request.auth.uid
+        && existing().status == 'ACTIVE'
+        && incoming().status == 'REVOKED'
+        && incoming().ledgerId == existing().ledgerId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().title == existing().title
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().expiresAtMs == existing().expiresAtMs
+        && incoming().updatedAtMs >= existing().updatedAtMs
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAtMs']);
+      // Invites are permanently revoked rather than deleted to prevent code reuse
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 7. GROUP SPLIT EXPENSES & LIVE DUE REMINDERS (/shared_expenses/{splitId})
+    // =========================================================================
+
+    function isValidSharedExpenseCreate(data, splitId) {
+      return isValidId(splitId)
+        && data.keys().hasAll([
+          'id', 'title', 'note', 'categoryId', 'currencyCode',
+          'totalAmountCents', 'payerUid', 'payerName',
+          'participantUids', 'shares', 'status', 'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'note', 'categoryId', 'currencyCode',
+          'totalAmountCents', 'payerUid', 'payerName',
+          'participantUids', 'shares', 'status', 'splitType', 'payerUpiId',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.id == splitId
+        && isNonEmptyString(data.title, 80)
+        && data.note is string && data.note.size() <= 240
+        && isNonEmptyString(data.categoryId, 64)
+        && isNonEmptyString(data.currencyCode, 8)
+        && data.totalAmountCents is int && data.totalAmountCents > 0
+        && data.payerUid == request.auth.uid
+        && isNonEmptyString(data.payerName, 80)
+        && data.participantUids is list
+        && data.participantUids.size() >= 2
+        && data.participantUids.size() <= 20
+        && (request.auth.uid in data.participantUids)
+        && data.shares is map
+        && data.shares.size() == data.participantUids.size()
+        && data.status == 'ACTIVE'
+        && (!('splitType' in data) || data.splitType in ['EQUAL', 'CUSTOM'])
+        && isOptionalString(data, 'payerUpiId', 80)
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs == data.createdAtMs;
+    }
+
+    function hasImmutableSharedExpenseCore(prev, next, splitId) {
+      return isValidId(splitId)
+        && next.keys().hasAll([
+          'id', 'title', 'note', 'categoryId', 'currencyCode',
+          'totalAmountCents', 'payerUid', 'payerName',
+          'participantUids', 'shares', 'status', 'createdAtMs', 'updatedAtMs'
+        ])
+        && next.keys().hasOnly([
+          'id', 'title', 'note', 'categoryId', 'currencyCode',
+          'totalAmountCents', 'payerUid', 'payerName',
+          'participantUids', 'shares', 'status', 'splitType', 'payerUpiId',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && next.id == prev.id
+        && next.title == prev.title
+        && next.note == prev.note
+        && next.categoryId == prev.categoryId
+        && next.currencyCode == prev.currencyCode
+        && next.totalAmountCents == prev.totalAmountCents
+        && next.payerUid == prev.payerUid
+        && next.payerName == prev.payerName
+        && next.participantUids == prev.participantUids
+        && next.createdAtMs == prev.createdAtMs
+        && next.get('splitType', 'EQUAL') == prev.get('splitType', 'EQUAL')
+        && next.get('payerUpiId', '') == prev.get('payerUpiId', '')
+        && next.shares is map
+        && next.shares.size() == prev.shares.size()
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs;
+    }
+
+    function isValidSharedExpensePayerUpdate(prev, next, splitId) {
+      return prev.payerUid == request.auth.uid
+        && hasImmutableSharedExpenseCore(prev, next, splitId)
+        && next.status in ['ACTIVE', 'SETTLED'];
+    }
+
+    function isValidDebtorShareClaim(myPrev, myNext) {
+      return myPrev is map
+        && myNext is map
+        && myPrev.status in ['UNPAID', 'PAYMENT_CLAIMED']
+        && myNext.status == 'PAYMENT_CLAIMED'
+        && myNext.uid == myPrev.uid
+        && myNext.displayName == myPrev.displayName
+        && myNext.shareCents == myPrev.shareCents
+        && myNext.paidAtMs == myPrev.paidAtMs
+        && myNext.lastRemindedAtMs == myPrev.lastRemindedAtMs
+        && myNext.claimedPaidAtMs is int && myNext.claimedPaidAtMs > 0
+        && (!('claimNote' in myNext) || (myNext.claimNote is string && myNext.claimNote.size() <= 80));
+    }
+
+    function isValidSharedExpenseDebtorClaimUpdate(prev, next, splitId) {
+      let uid = request.auth.uid;
+      return prev.payerUid != uid
+        && (uid in prev.participantUids)
+        && (uid in prev.shares)
+        && (uid in next.shares)
+        && hasImmutableSharedExpenseCore(prev, next, splitId)
+        && next.status == prev.status
+        && next.diff(prev).affectedKeys().hasOnly(['shares', 'updatedAtMs', 'splitType'])
+        && next.shares.diff(prev.shares).affectedKeys().hasOnly([uid])
+        && isValidDebtorShareClaim(prev.shares[uid], next.shares[uid]);
+    }
+
+    match /shared_expenses/{splitId} {
+      allow get: if isVerifiedUser()
+        && resource != null
+        && (request.auth.uid in resource.data.participantUids);
+      allow list: if isVerifiedUser()
+        && (request.auth.uid in resource.data.participantUids);
+      allow create: if isVerifiedUser()
+        && isValidSharedExpenseCreate(incoming(), splitId);
+      allow update: if isVerifiedUser()
+        && (
+          isValidSharedExpensePayerUpdate(existing(), incoming(), splitId)
+          || isValidSharedExpenseDebtorClaimUpdate(existing(), incoming(), splitId)
+        );
+      allow delete: if false;
     }
 
     match /{document=**} {

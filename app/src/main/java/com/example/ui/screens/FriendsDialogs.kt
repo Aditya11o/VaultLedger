@@ -49,7 +49,7 @@ import com.example.friends.FriendRequest
 import com.example.friends.PhoneNumberNormalizer
 import com.example.friends.PublicUserProfile
 import com.example.friends.RelationshipStatus
-import com.example.ui.PhoneVerificationUiState
+import com.example.friends.UsernameValidator
 import com.example.ui.components.ResponsiveButtonPair
 import com.example.ui.components.SecurityPill
 import com.example.ui.components.VaultOutlinedButton
@@ -236,7 +236,8 @@ fun PublicProfileDetailDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SecurityPill(
-                    label = if (profile.phoneVerified) "Registered • Verified Mobile" else "Registered VaultLedger Member",
+                    label = profile.username?.takeIf { it.isNotBlank() }?.let { "Registered • @$it" }
+                        ?: "Registered VaultLedger Member",
                     icon = Icons.Filled.CheckCircle,
                     tint = MaterialTheme.colorScheme.primary
                 )
@@ -350,41 +351,29 @@ fun PublicProfileDetailDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DiscoveryPrivacySettingsDialog(
     myDirectoryProfile: PublicUserProfile?,
-    linkedVerifiedPhoneE164: String?,
-    phoneVerification: PhoneVerificationUiState,
     isMutating: Boolean,
     onDismiss: () -> Unit,
-    onSaveDiscoverySettings: (discoverabilityEnabled: Boolean, phoneDiscoverabilityEnabled: Boolean) -> Unit,
-    onStartPhoneVerification: (rawPhone: String, dialCode: String) -> Unit,
-    onSubmitOtpCode: (code: String) -> Unit,
-    onResetPhoneVerification: () -> Unit
+    onSaveDiscoverySettings: (discoverabilityEnabled: Boolean) -> Unit,
+    onClaimUsername: (String) -> Unit,
+    onReleaseUsername: () -> Unit
 ) {
-    val isPhoneVerified = !linkedVerifiedPhoneE164.isNullOrBlank() ||
-        (myDirectoryProfile?.phoneVerified == true)
     var discoverable by remember(myDirectoryProfile) {
         mutableStateOf(myDirectoryProfile?.discoverabilityEnabled ?: false)
     }
-    var phoneDiscoverable by remember(myDirectoryProfile, isPhoneVerified) {
-        mutableStateOf(
-            isPhoneVerified && (myDirectoryProfile?.phoneDiscoverabilityEnabled ?: false)
-        )
+    var usernameInput by remember(myDirectoryProfile?.username) {
+        mutableStateOf(myDirectoryProfile?.username.orEmpty())
     }
-    var verifyDialCode by remember { mutableStateOf(PhoneNumberNormalizer.DEFAULT_INDIA_DIAL_CODE) }
-    var verifyPhoneInput by remember { mutableStateOf("") }
-    var otpCodeInput by remember { mutableStateOf("") }
+    var usernameError by remember { mutableStateOf<String?>(null) }
+    val currentUsername = myDirectoryProfile?.username?.takeIf { it.isNotBlank() }
 
     AlertDialog(
-        onDismissRequest = {
-            onResetPhoneVerification()
-            onDismiss()
-        },
+        onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Discovery & Mobile Verification",
+                text = "Discovery & @Username Privacy",
                 fontWeight = FontWeight.Bold
             )
         },
@@ -402,12 +391,12 @@ fun DiscoveryPrivacySettingsDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Allow Name Discovery",
+                            text = "Allow Name & @Username Discovery",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Let registered VaultLedger users find your display name. Email & ledger data are never exposed.",
+                            text = "Let verified VaultLedger users find you by display name or @username. Email and financial records are never exposed.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -415,153 +404,65 @@ fun DiscoveryPrivacySettingsDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     Switch(
                         checked = discoverable,
-                        onCheckedChange = { enabled ->
-                            discoverable = enabled
-                            if (!enabled) phoneDiscoverable = false
-                        },
+                        onCheckedChange = { discoverable = it },
                         modifier = Modifier.testTag("toggle_name_discoverable")
                     )
                 }
 
                 HorizontalDivider()
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Allow Verified Mobile Search",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = if (isPhoneVerified) {
-                                "Verified mobile (${linkedVerifiedPhoneE164?.let { PhoneNumberNormalizer.maskForDisplay(it) } ?: "linked"}). Uses server-side HMAC lookup."
-                            } else {
-                                "Verify and link a mobile number below to enable opt-in phone discovery."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Switch(
-                        checked = phoneDiscoverable && isPhoneVerified && discoverable,
-                        enabled = isPhoneVerified && discoverable,
-                        onCheckedChange = { phoneDiscoverable = it },
-                        modifier = Modifier.testTag("toggle_phone_discoverable")
-                    )
-                }
-
-                HorizontalDivider()
-
                 Text(
-                    text = if (isPhoneVerified) "Update Verified Mobile Number" else "Verify & Link Mobile Number",
+                    text = if (currentUsername != null) "Your @Username (@$currentUsername)" else "Claim a Unique @Username",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Links your verified mobile number directly to your existing Google account without creating a separate account.",
+                    text = "3–24 lowercase letters, digits, or single underscores. Makes connecting with friends easy without sharing phone numbers.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (!phoneVerification.awaitingOtpCode) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        PhoneNumberNormalizer.supportedCountries.take(4).forEach { country ->
-                            FilterChip(
-                                selected = verifyDialCode == country.dialCode,
-                                onClick = { verifyDialCode = country.dialCode },
-                                label = { Text("${country.isoCode} ${country.dialCode}", maxLines = 1) }
-                            )
-                        }
-                    }
+                OutlinedTextField(
+                    value = usernameInput,
+                    onValueChange = {
+                        usernameInput = it.take(25)
+                        usernameError = null
+                    },
+                    label = { Text("Username Handle") },
+                    prefix = { Text("@") },
+                    singleLine = true,
+                    isError = usernameError != null,
+                    supportingText = usernameError?.let { msg -> { Text(msg) } },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("username_handle_input")
+                )
 
-                    OutlinedTextField(
-                        value = verifyPhoneInput,
-                        onValueChange = { verifyPhoneInput = it.take(20) },
-                        label = { Text("Mobile Number") },
-                        prefix = { Text("$verifyDialCode ") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("verify_phone_input")
-                    )
-
-                    VaultOutlinedButton(
-                        text = if (phoneVerification.isSendingCode) "Sending SMS..." else "Send OTP Code",
-                        icon = Icons.Filled.PhoneAndroid,
-                        enabled = !phoneVerification.isSendingCode && verifyPhoneInput.isNotBlank(),
-                        onClick = { onStartPhoneVerification(verifyPhoneInput, verifyDialCode) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("send_phone_otp_button")
-                    )
-                } else {
-                    Text(
-                        text = "Enter the 6-digit SMS code sent to ${phoneVerification.pendingPhoneE164.orEmpty()}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    OutlinedTextField(
-                        value = otpCodeInput,
-                        onValueChange = { otpCodeInput = it.filter { ch -> ch.isDigit() }.take(6) },
-                        label = { Text("6-Digit OTP Code") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("phone_otp_input")
-                    )
-                    ResponsiveButtonPair(
-                        first = { mod ->
-                            VaultOutlinedButton(
-                                text = "Change #",
-                                enabled = !phoneVerification.isVerifyingCode,
-                                onClick = {
-                                    otpCodeInput = ""
-                                    onResetPhoneVerification()
-                                },
-                                modifier = mod
-                            )
-                        },
-                        second = { mod ->
-                            VaultPrimaryButton(
-                                text = if (phoneVerification.isVerifyingCode) "Linking..." else "Verify & Link",
-                                enabled = !phoneVerification.isVerifyingCode && otpCodeInput.length == 6,
-                                onClick = { onSubmitOtpCode(otpCodeInput) },
-                                modifier = mod.testTag("confirm_phone_otp_button")
-                            )
-                        }
-                    )
-                }
-
-                if (phoneVerification.isSendingCode || phoneVerification.isVerifyingCode) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Text(
-                            text = "Verifying with Firebase Authentication...",
-                            style = MaterialTheme.typography.bodySmall
+                ResponsiveButtonPair(
+                    first = { mod ->
+                        VaultPrimaryButton(
+                            text = if (currentUsername == null) "Claim Handle" else "Update Handle",
+                            enabled = !isMutating && usernameInput.isNotBlank(),
+                            onClick = {
+                                val err = UsernameValidator.validate(usernameInput)
+                                if (err != null) {
+                                    usernameError = err
+                                } else {
+                                    onClaimUsername(usernameInput)
+                                }
+                            },
+                            modifier = mod.testTag("claim_username_button")
+                        )
+                    },
+                    second = { mod ->
+                        VaultOutlinedButton(
+                            text = "Release",
+                            enabled = !isMutating && currentUsername != null,
+                            onClick = onReleaseUsername,
+                            modifier = mod.testTag("release_username_button")
                         )
                     }
-                }
-
-                if (!phoneVerification.errorMessage.isNullOrBlank()) {
-                    Text(
-                        text = phoneVerification.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
+                )
             }
         },
         confirmButton = {
@@ -569,17 +470,14 @@ fun DiscoveryPrivacySettingsDialog(
                 text = "Save Privacy",
                 enabled = !isMutating,
                 onClick = {
-                    onSaveDiscoverySettings(discoverable, phoneDiscoverable)
+                    onSaveDiscoverySettings(discoverable)
                     onDismiss()
                 },
                 modifier = Modifier.testTag("save_discovery_privacy_button")
             )
         },
         dismissButton = {
-            TextButton(onClick = {
-                onResetPhoneVerification()
-                onDismiss()
-            }) {
+            TextButton(onClick = onDismiss) {
                 Text("Close")
             }
         }

@@ -30,6 +30,8 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
@@ -52,7 +54,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,19 +71,28 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.auth.GoogleAuthHelper
-import com.example.auth.GoogleSignInResult
+import com.example.auth.AuthSessionState
+import com.example.auth.AuthViewModel
+import com.example.data.ExpenseItem
+import com.example.data.RecurringBill
 import com.example.data.SpendingCategory
+import com.example.data.StatementExportFormat
+import com.example.data.StatementExportManager
 import com.example.firebase.configureAppCheck
+import com.example.friends.FriendsHubSection
 import com.example.friends.SmsInvitationHelper
+import com.example.notifications.BudgetAlertNotifier
+import com.example.notifications.WorkManagerSplitReminderScheduler
 import com.example.security.BiometricAuthHelper
 import com.example.security.LocalPreferencesStore
 import com.example.ui.FriendsViewModel
 import com.example.ui.SensitiveAction
 import com.example.ui.VaultTab
 import com.example.ui.VaultViewModel
+import com.example.ui.components.RecurringBillEditorDialog
 import com.example.ui.components.SyncStatusBanner
 import com.example.ui.components.TwoFactorChallengeDialog
+import com.example.ui.components.VaultScreenLoadingSkeleton
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BiometricLockScreen
@@ -93,10 +103,9 @@ import com.example.ui.screens.FriendsHubScreen
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.VaultSecurityScreen
 import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.ui.theme.VaultLedgerTheme
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseUser
-import kotlinx.coroutines.launch
 import java.io.File
 
 private data class VaultNavItem(
@@ -108,96 +117,104 @@ private data class VaultNavItem(
 
 class MainActivity : FragmentActivity() {
 
+    private var openSplitsSignal by mutableStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Must run before setContent, ViewModels, or Firebase API calls
         configureAppCheck(this, intent)
         enableEdgeToEdge()
+        if (intent?.getBooleanExtra(BudgetAlertNotifier.EXTRA_OPEN_SPLITS_TAB, false) == true) {
+            openSplitsSignal += 1
+        }
 
         setContent {
-            VaultLedgerRoot(activity = this)
+            VaultLedgerRoot(
+                activity = this,
+                openSplitsSignal = openSplitsSignal
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(BudgetAlertNotifier.EXTRA_OPEN_SPLITS_TAB, false)) {
+            openSplitsSignal += 1
         }
     }
 }
 
 @Composable
-private fun VaultLedgerRoot(activity: FragmentActivity) {
+private fun VaultLedgerRoot(
+    activity: FragmentActivity,
+    openSplitsSignal: Int
+) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val prefsStore = remember { LocalPreferencesStore(context.applicationContext) }
     val globalThemeMode by prefsStore.themeModeFlow.collectAsStateWithLifecycle(initialValue = ThemeMode.DARK)
 
-    var firebaseUser by remember { mutableStateOf<FirebaseUser?>(FirebaseAuth.getInstance().currentUser) }
-    var isSigningIn by remember { mutableStateOf(false) }
-    var authError by remember { mutableStateOf<String?>(null) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            firebaseUser = auth.currentUser
-        }
-        FirebaseAuth.getInstance().addAuthStateListener(listener)
-        onDispose { FirebaseAuth.getInstance().removeAuthStateListener(listener) }
-    }
-
-    LaunchedEffect(Unit) {
-        if (firebaseUser == null) {
-            GoogleAuthHelper.attemptSilentSignIn(activity)?.let { user ->
-                firebaseUser = user
-            }
-        }
-    }
+    val authViewModel: AuthViewModel = viewModel(
+        key = "vault_google_auth",
+        factory = AuthViewModel.factory(context.applicationContext)
+    )
+    val authState by authViewModel.uiState.collectAsStateWithLifecycle()
 
     VaultLedgerTheme(themeMode = globalThemeMode) {
-        val activeUser = firebaseUser
-        if (activeUser == null) {
-            AuthScreen(
-                isSigningIn = isSigningIn,
-                errorMessage = authError,
-                onGoogleSignInClick = {
-                    scope.launch {
-                        isSigningIn = true
-                        authError = null
-                        when (val res = GoogleAuthHelper.signInInteractive(activity)) {
-                            is GoogleSignInResult.Success -> firebaseUser = res.user
-                            GoogleSignInResult.Cancelled -> Unit
-                            is GoogleSignInResult.Error -> authError = res.message
+        when (val session = authState.sessionState) {
+            AuthSessionState.Loading -> {
+                VaultScreenLoadingSkeleton(
+                    cardCount = 3,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            is AuthSessionState.Unauthenticated -> {
+                AuthScreen(
+                    isSigningIn = authState.isSigningIn,
+                    errorMessage = authState.errorMessage,
+                    infoMessage = authState.infoMessage ?: session.noticeMessage,
+                    onContinueWithGoogle = {
+                        authViewModel.signInWithGoogle(activity)
+                    },
+                    onClearMessages = { authViewModel.clearMessages() }
+                )
+            }
+
+            is AuthSessionState.AuthenticatedVerified -> {
+                // Recreate ViewModel & Firestore listeners cleanly whenever authenticated verified UID changes.
+                key(session.uid) {
+                    val vm: VaultViewModel = viewModel(
+                        key = session.uid,
+                        factory = VaultViewModel.Factory(
+                            context = context.applicationContext,
+                            uid = session.uid,
+                            displayName = session.displayName.ifBlank { "Vault Member" },
+                            email = session.email
+                        )
+                    )
+                    val friendsVm: FriendsViewModel = viewModel(
+                        key = "friends_${session.uid}",
+                        factory = FriendsViewModel.Factory(
+                            context = context.applicationContext,
+                            uid = session.uid,
+                            displayName = session.displayName.ifBlank { "Vault Member" },
+                            sharedKeyRevisionFlow = vm.keyRevisionState,
+                            email = session.email
+                        )
+                    )
+                    AuthenticatedVaultShell(
+                        activity = activity,
+                        viewModel = vm,
+                        friendsViewModel = friendsVm,
+                        openSplitsSignal = openSplitsSignal,
+                        onSignedOut = {
+                            WorkManagerSplitReminderScheduler(context.applicationContext)
+                                .cancelPeriodicReminders()
+                            authViewModel.signOut("Signed out cleanly.")
                         }
-                        isSigningIn = false
-                    }
+                    )
                 }
-            )
-        } else {
-            // Recreate ViewModel & Firestore listeners cleanly whenever authenticated UID changes
-            key(activeUser.uid) {
-                val vm: VaultViewModel = viewModel(
-                    key = activeUser.uid,
-                    factory = VaultViewModel.Factory(
-                        context = context.applicationContext,
-                        uid = activeUser.uid,
-                        displayName = activeUser.displayName ?: "Vault Member",
-                        email = activeUser.email ?: ""
-                    )
-                )
-                val friendsVm: FriendsViewModel = viewModel(
-                    key = "friends_${activeUser.uid}",
-                    factory = FriendsViewModel.Factory(
-                        context = context.applicationContext,
-                        uid = activeUser.uid,
-                        displayName = activeUser.displayName ?: "Vault Member",
-                        sharedKeyRevisionFlow = vm.keyRevisionState
-                    )
-                )
-                AuthenticatedVaultShell(
-                    activity = activity,
-                    viewModel = vm,
-                    friendsViewModel = friendsVm,
-                    onSignedOut = {
-                        scope.launch {
-                            GoogleAuthHelper.signOut(context)
-                            firebaseUser = null
-                        }
-                    }
-                )
             }
         }
     }
@@ -209,6 +226,7 @@ private fun AuthenticatedVaultShell(
     activity: FragmentActivity,
     viewModel: VaultViewModel,
     friendsViewModel: FriendsViewModel,
+    openSplitsSignal: Int,
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -216,6 +234,13 @@ private fun AuthenticatedVaultShell(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val friendsState by friendsViewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(openSplitsSignal) {
+        if (openSplitsSignal > 0) {
+            friendsViewModel.selectSection(FriendsHubSection.SPLITS)
+            viewModel.selectTab(VaultTab.FRIENDS)
+        }
+    }
 
     DisposableEffect(lifecycleOwner, activity, viewModel, friendsViewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -233,9 +258,12 @@ private fun AuthenticatedVaultShell(
     }
 
     var showExpenseSheet by remember { mutableStateOf(false) }
+    var editingExpense by remember { mutableStateOf<ExpenseItem?>(null) }
     var showBudgetDialog by remember { mutableStateOf(false) }
     var editingCategory by remember { mutableStateOf<SpendingCategory?>(null) }
     var showNewCategoryDialog by remember { mutableStateOf(false) }
+    var showRecurringBillDialog by remember { mutableStateOf(false) }
+    var editingRecurringBill by remember { mutableStateOf<RecurringBill?>(null) }
     var biometricError by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -260,9 +288,13 @@ private fun AuthenticatedVaultShell(
         ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCameraUri
+        pendingCameraUri = null
         if (success && uri != null) {
             showExpenseSheet = true
             viewModel.scanReceiptImage(uri)
+        } else if (uri != null) {
+            // Immediately remove cancelled/unused temporary plaintext camera file
+            viewModel.cleanupTempReceiptUri(uri)
         }
     }
 
@@ -274,6 +306,8 @@ private fun AuthenticatedVaultShell(
             pendingCameraUri = uri
             viewModel.suppressNextAutoLock()
             takePictureLauncher.launch(uri)
+        } else {
+            viewModel.reportCameraPermissionDenied()
         }
     }
 
@@ -358,11 +392,85 @@ private fun AuthenticatedVaultShell(
         }
     }
 
-    // Handle 2FA-approved monthly report export
-    LaunchedEffect(state.exportReportText) {
-        state.exportReportText?.let { report ->
-            sharePlainText(report)
-            viewModel.consumeExportReport()
+    // Handle 2FA-approved monthly report export (PDF, CSV, or Plain Text)
+    LaunchedEffect(state.pendingStatementExportFormat, state.exportReportText) {
+        val format = state.pendingStatementExportFormat ?: return@LaunchedEffect
+        val monthKey = state.monthlyAnalytics.monthKey
+        val currency = state.profile?.currencyCode ?: "USD"
+        val monthExpenses = state.expenses.filter { it.monthKey == monthKey && !it.decryptionError }
+        when (format) {
+            StatementExportFormat.TEXT -> {
+                val report = state.exportReportText ?: return@LaunchedEffect
+                sharePlainText(report)
+                viewModel.consumeExportReport()
+            }
+            StatementExportFormat.CSV -> {
+                val result = withContext(Dispatchers.IO) {
+                    StatementExportManager.exportCsvToCache(
+                        context = context,
+                        monthKey = monthKey,
+                        currencyCode = currency,
+                        summary = state.monthlyAnalytics,
+                        expenses = monthExpenses,
+                        categories = state.categories
+                    )
+                }
+                viewModel.consumeExportReport()
+                result.onSuccess { exported ->
+                    viewModel.suppressNextAutoLock()
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        exported.file
+                    )
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = exported.mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, exported.displayTitle)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(intent, exported.displayTitle))
+                }.onFailure { err ->
+                    viewModel.reportSplitPaymentFeedback(
+                        message = err.localizedMessage ?: "Failed to generate CSV statement.",
+                        isError = true
+                    )
+                }
+            }
+            StatementExportFormat.PDF -> {
+                val result = withContext(Dispatchers.IO) {
+                    StatementExportManager.exportPdfToCache(
+                        context = context,
+                        monthKey = monthKey,
+                        currencyCode = currency,
+                        monthlyBudgetCents = state.profile?.monthlyBudgetCents ?: 0L,
+                        summary = state.monthlyAnalytics,
+                        expenses = monthExpenses,
+                        categories = state.categories
+                    )
+                }
+                viewModel.consumeExportReport()
+                result.onSuccess { exported ->
+                    viewModel.suppressNextAutoLock()
+                    val uri = FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        exported.file
+                    )
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = exported.mimeType
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, exported.displayTitle)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(intent, exported.displayTitle))
+                }.onFailure { err ->
+                    viewModel.reportSplitPaymentFeedback(
+                        message = err.localizedMessage ?: "Failed to generate PDF statement.",
+                        isError = true
+                    )
+                }
+            }
         }
     }
 
@@ -480,17 +588,38 @@ private fun AuthenticatedVaultShell(
                         containerColor = MaterialTheme.colorScheme.surface,
                         windowInsets = NavigationBarDefaults.windowInsets
                     ) {
+                        val friendsAlertBadgeCount = friendsState.incomingPendingCount + state.splitsIOwe.size
                         navItems.forEach { item ->
                             val isSelected = state.currentTab == item.tab
                             NavigationBarItem(
                                 selected = isSelected,
-                                onClick = { viewModel.selectTab(item.tab) },
+                                onClick = {
+                                    viewModel.selectTab(item.tab)
+                                    if (item.tab == VaultTab.FRIENDS) {
+                                        friendsViewModel.onAppForegrounded()
+                                    }
+                                },
                                 alwaysShowLabel = true,
                                 icon = {
-                                    Icon(
-                                        imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = item.label
-                                    )
+                                    if (item.tab == VaultTab.FRIENDS && friendsAlertBadgeCount > 0) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge {
+                                                    Text(friendsAlertBadgeCount.coerceAtMost(99).toString())
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                                contentDescription = item.label
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = item.label
+                                        )
+                                    }
                                 },
                                 label = {
                                     Text(
@@ -515,6 +644,7 @@ private fun AuthenticatedVaultShell(
                     .padding(innerPadding)
             ) {
                 if (useNavRail) {
+                    val friendsAlertBadgeCount = friendsState.incomingPendingCount + state.splitsIOwe.size
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxHeight()
@@ -523,13 +653,33 @@ private fun AuthenticatedVaultShell(
                             val isSelected = state.currentTab == item.tab
                             NavigationRailItem(
                                 selected = isSelected,
-                                onClick = { viewModel.selectTab(item.tab) },
+                                onClick = {
+                                    viewModel.selectTab(item.tab)
+                                    if (item.tab == VaultTab.FRIENDS) {
+                                        friendsViewModel.onAppForegrounded()
+                                    }
+                                },
                                 alwaysShowLabel = true,
                                 icon = {
-                                    Icon(
-                                        imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = item.label
-                                    )
+                                    if (item.tab == VaultTab.FRIENDS && friendsAlertBadgeCount > 0) {
+                                        BadgedBox(
+                                            badge = {
+                                                Badge {
+                                                    Text(friendsAlertBadgeCount.coerceAtMost(99).toString())
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                                contentDescription = item.label
+                                            )
+                                        }
+                                    } else {
+                                        Icon(
+                                            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = item.label
+                                        )
+                                    }
                                 },
                                 label = {
                                     Text(
@@ -575,17 +725,47 @@ private fun AuthenticatedVaultShell(
                             when (state.currentTab) {
                                 VaultTab.OVERVIEW -> OverviewScreen(
                                     state = state,
-                                    onAddExpenseClick = { showExpenseSheet = true },
+                                    onAddExpenseClick = {
+                                        editingExpense = null
+                                        showExpenseSheet = true
+                                    },
                                     onScanReceiptClick = {
+                                        editingExpense = null
                                         showExpenseSheet = true
                                         launchPhotoPickerScan()
                                     },
                                     onEditBudgetClick = { showBudgetDialog = true },
                                     onSelectCategoryFilter = { viewModel.selectCategoryFilter(it) },
+                                    onSearchQueryChange = { viewModel.setTransactionSearchQuery(it) },
+                                    onEditExpense = { exp ->
+                                        editingExpense = exp
+                                        showExpenseSheet = true
+                                    },
                                     onDeleteExpense = { exp ->
                                         viewModel.requestSensitiveAction(SensitiveAction.DeleteExpense(exp))
                                     },
+                                    onAddRecurringBill = {
+                                        editingRecurringBill = null
+                                        showRecurringBillDialog = true
+                                    },
+                                    onEditRecurringBill = { bill ->
+                                        editingRecurringBill = bill
+                                        showRecurringBillDialog = true
+                                    },
+                                    onLogRecurringBillNow = { bill ->
+                                        viewModel.logRecurringBillNow(bill)
+                                    },
+                                    onToggleRecurringBillActive = { bill, active ->
+                                        viewModel.toggleRecurringBillActive(bill, active)
+                                    },
+                                    onDeleteRecurringBill = { bill ->
+                                        viewModel.deleteRecurringBill(bill)
+                                    },
                                     onOpenFriendsTab = { viewModel.selectTab(VaultTab.FRIENDS) },
+                                    onOpenSplitsTab = {
+                                        friendsViewModel.selectSection(FriendsHubSection.SPLITS)
+                                        viewModel.selectTab(VaultTab.FRIENDS)
+                                    },
                                     onOpenVaultTab = { viewModel.selectTab(VaultTab.VAULT) },
                                     onRetrySync = { viewModel.retrySync() },
                                     onLoadMoreExpenses = { viewModel.loadMoreExpenses() }
@@ -595,8 +775,8 @@ private fun AuthenticatedVaultShell(
                                 state = state,
                                 onPreviousMonth = { viewModel.shiftMonth(-1) },
                                 onNextMonth = { viewModel.shiftMonth(1) },
-                                onExportReport = {
-                                    viewModel.requestSensitiveAction(SensitiveAction.ExportMonthlyReport)
+                                onExportReport = { format ->
+                                    viewModel.requestSensitiveAction(SensitiveAction.ExportMonthlyReport(format))
                                 },
                                 onAddCategory = { showNewCategoryDialog = true },
                                 onEditCategory = { cat -> editingCategory = cat },
@@ -610,10 +790,10 @@ private fun AuthenticatedVaultShell(
                                 vaultState = state,
                                 onSelectSection = { friendsViewModel.selectSection(it) },
                                 onSetSearchMode = { friendsViewModel.setSearchMode(it) },
-                                onSetDialCode = { friendsViewModel.setDialCode(it) },
                                 onSearchQueryChange = { friendsViewModel.onSearchQueryChanged(it) },
                                 onClearSearch = { friendsViewModel.clearSearch() },
-                                onSubmitMobileSearch = { friendsViewModel.submitMobileSearch() },
+                                onSubmitUsernameSearch = { friendsViewModel.submitUsernameSearch() },
+                                onSubmitEmailSearch = { friendsViewModel.submitEmailSearch() },
                                 onSendFriendRequest = { friendsViewModel.sendFriendRequest(it) },
                                 onAcceptFriendRequest = { friendsViewModel.acceptFriendRequest(it) },
                                 onRejectFriendRequest = { friendsViewModel.rejectFriendRequest(it) },
@@ -631,15 +811,63 @@ private fun AuthenticatedVaultShell(
                                 onLinkManualContact = { contact, target ->
                                     friendsViewModel.linkManualContactToRegisteredAccount(contact, target)
                                 },
-                                onSaveDiscoverySettings = { discoverable, phoneDiscoverable ->
-                                    friendsViewModel.updateDiscoverySettings(discoverable, phoneDiscoverable)
+                                onSaveDiscoverySettings = { discoverable ->
+                                    friendsViewModel.updateDiscoverySettings(discoverable)
                                 },
-                                onStartPhoneVerification = { rawPhone, dialCode ->
+                                onClaimUsername = { friendsViewModel.claimOrRenameUsername(it) },
+                                onReleaseUsername = { friendsViewModel.releaseUsername() },
+                                onMarkSplitPaid = { splitId, targetUid ->
+                                    viewModel.markSplitParticipantPaid(splitId, targetUid)
+                                },
+                                onRemindSplitParticipant = { splitId, targetUid ->
+                                    viewModel.remindSplitParticipant(splitId, targetUid)
+                                },
+                                onClaimSplitPaid = { splitId, claimNote ->
+                                    viewModel.claimSplitPaid(splitId, claimNote)
+                                },
+                                onDeclineSplitClaim = { splitId, targetUid ->
+                                    viewModel.declineSplitPaymentClaim(splitId, targetUid)
+                                },
+                                onPayViaUpi = { split, amountCents, overrideUpiId ->
                                     viewModel.suppressNextAutoLock()
-                                    friendsViewModel.startPhoneVerification(activity, rawPhone, dialCode)
+                                    val launchResult = com.example.splits.UpiPaymentHelper.launchUpiPayment(
+                                        context = context,
+                                        payerUpiId = overrideUpiId,
+                                        payerName = split.payerName,
+                                        amountMinorUnits = amountCents,
+                                        currencyCode = split.currencyCode,
+                                        transactionNote = "VaultLedger ${split.title}"
+                                    )
+                                    launchResult.onFailure { err ->
+                                        viewModel.reportSplitPaymentFeedback(
+                                            message = err.localizedMessage ?: "Unable to open UPI app.",
+                                            isError = true
+                                        )
+                                    }
                                 },
-                                onSubmitPhoneOtp = { friendsViewModel.submitPhoneOtpCode(it) },
-                                onResetPhoneVerification = { friendsViewModel.resetPhoneVerificationFlow() },
+                                onSettleAllForFriend = { summary ->
+                                    viewModel.settleAllSplitsForFriend(summary)
+                                },
+                                onClaimAllForFriend = { summary, claimNote ->
+                                    viewModel.claimAllSplitsPaidForFriend(summary, claimNote)
+                                },
+                                onPayFriendNetViaUpi = { summary, amountCents, overrideUpiId ->
+                                    viewModel.suppressNextAutoLock()
+                                    val launchResult = com.example.splits.UpiPaymentHelper.launchUpiPayment(
+                                        context = context,
+                                        payerUpiId = overrideUpiId,
+                                        payerName = summary.friendName,
+                                        amountMinorUnits = amountCents,
+                                        currencyCode = summary.currencyCode,
+                                        transactionNote = "VaultLedger Settle All (${summary.totalOpenBillCount} bills)"
+                                    )
+                                    launchResult.onFailure { err ->
+                                        viewModel.reportSplitPaymentFeedback(
+                                            message = err.localizedMessage ?: "Unable to open UPI app.",
+                                            isError = true
+                                        )
+                                    }
+                                },
                                 onSelectLedger = { viewModel.selectLedger(it) },
                                 onCreateLedger = { title, friend, days ->
                                     viewModel.createSharedLedger(title, friend, days)
@@ -707,6 +935,26 @@ private fun AuthenticatedVaultShell(
                                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                     }
                                 },
+                                onToggleBackgroundReminders = { enabled ->
+                                    if (enabled && !hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        viewModel.suppressNextAutoLock()
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    viewModel.setBackgroundRemindersEnabled(enabled)
+                                },
+                                onSetReminderIntervalHours = { hours ->
+                                    viewModel.setBackgroundReminderIntervalHours(hours)
+                                },
+                                onCheckRemindersNow = {
+                                    if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        viewModel.suppressNextAutoLock()
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    viewModel.checkDueRemindersNow()
+                                },
+                                onSaveDefaultUpiId = { upi ->
+                                    viewModel.saveDefaultUpiId(upi)
+                                },
                                 onRequestSignOut = {
                                     viewModel.requestSensitiveAction(SensitiveAction.SignOut)
                                 }
@@ -728,15 +976,64 @@ private fun AuthenticatedVaultShell(
             isScanningReceipt = state.isScanningReceipt,
             isSubmitting = state.isSubmittingExpense,
             scannedDraft = state.scannedReceiptDraft,
+            editingExpense = editingExpense,
+            registeredFriends = friendsState.registeredFriends,
+            defaultUpiId = state.defaultUpiId,
             onDismiss = {
                 showExpenseSheet = false
+                editingExpense = null
                 viewModel.clearScannedDraft()
             },
             onCaptureReceiptCamera = { launchCameraScan() },
             onPickReceiptPhoto = { launchPhotoPickerScan() },
-            onSaveExpense = { catId, merchant, cents, note, method, occurredAt, scanned, items ->
+            onUpdateExpense = { existing, catId, merchant, cents, note, method, occurredAt ->
                 showExpenseSheet = false
-                viewModel.addExpense(catId, merchant, cents, note, method, occurredAt, scanned, items)
+                editingExpense = null
+                viewModel.updateExpense(
+                    existing = existing,
+                    categoryId = catId,
+                    merchant = merchant,
+                    amountCents = cents,
+                    note = note,
+                    paymentMethod = method,
+                    occurredAtMs = occurredAt
+                )
+            },
+            onSaveExpense = { catId, merchant, cents, note, method, occurredAt, scanned, items, splitFriends, splitType, payerShareCents, customFriendShares, payerUpiId ->
+                showExpenseSheet = false
+                editingExpense = null
+                viewModel.addExpense(
+                    categoryId = catId,
+                    merchant = merchant,
+                    amountCents = cents,
+                    note = note,
+                    paymentMethod = method,
+                    occurredAtMs = occurredAt,
+                    receiptScanned = scanned,
+                    receiptItems = items,
+                    splitWithFriends = splitFriends,
+                    splitType = splitType,
+                    payerShareCents = payerShareCents,
+                    customFriendSharesCents = customFriendShares,
+                    payerUpiId = payerUpiId
+                )
+            }
+        )
+    }
+
+    if (showRecurringBillDialog || editingRecurringBill != null) {
+        RecurringBillEditorDialog(
+            initial = editingRecurringBill,
+            categories = state.categories,
+            currencyCode = activeCurrency,
+            onDismiss = {
+                showRecurringBillDialog = false
+                editingRecurringBill = null
+            },
+            onSave = { bill ->
+                showRecurringBillDialog = false
+                editingRecurringBill = null
+                viewModel.saveRecurringBill(bill)
             }
         )
     }

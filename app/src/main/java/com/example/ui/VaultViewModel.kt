@@ -15,13 +15,20 @@ import com.example.data.LedgerFormatting
 import com.example.data.LendingBalanceEngine
 import com.example.data.LendingEntry
 import com.example.data.MonthlyAnalyticsSummary
+import com.example.data.NoOpRecurringBillsDataSource
+import com.example.data.RecurringBill
+import com.example.data.RecurringBillsDataSource
+import com.example.data.RecurringBillsRepository
+import com.example.data.RecurringScheduleMath
 import com.example.data.ScannedReceiptResult
 import com.example.data.SharedLendingLedger
 import com.example.data.SpendingCategory
+import com.example.data.StatementExportFormat
 import com.example.data.UserProfile
 import com.example.data.VaultRepository
 import com.example.data.VaultSyncDataSource
 import com.example.firebase.AndroidNetworkSyncMonitor
+import com.example.firebase.FirestoreProvider
 import com.example.firebase.NetworkConnectivityObserver
 import com.example.firebase.StreamSyncState
 import com.example.firebase.SyncAuthState
@@ -29,11 +36,23 @@ import com.example.firebase.SyncFailureKind
 import com.example.firebase.SyncStatusAggregator
 import com.example.firebase.SyncStreamEvent
 import com.example.firebase.VaultSyncStatus
+import com.example.friends.FriendRecord
+import com.example.notifications.BackgroundReminderScheduler
 import com.example.notifications.BudgetAlertNotifier
+import com.example.notifications.NoOpBackgroundReminderScheduler
+import com.example.notifications.WorkManagerSplitReminderScheduler
 import com.example.security.LocalPreferencesStore
 import com.example.security.TotpManager
 import com.example.security.VaultCryptoManager
 import com.example.security.VaultKeyStatus
+import com.example.splits.FriendNetBalanceAggregator
+import com.example.splits.FriendNetBalanceSummary
+import com.example.splits.NoOpSplitExpenseDataSource
+import com.example.splits.SharedExpenseSplit
+import com.example.splits.SplitExpenseDataSource
+import com.example.splits.SplitExpenseRepository
+import com.example.splits.SplitType
+import com.example.splits.UpiPaymentHelper
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -41,6 +60,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -78,8 +98,10 @@ sealed interface SensitiveAction {
         override val label: String = "Archive shared ledger \"${ledger.title}\""
     }
 
-    data object ExportMonthlyReport : SensitiveAction {
-        override val label: String = "Export monthly financial report"
+    data class ExportMonthlyReport(
+        val format: StatementExportFormat = StatementExportFormat.TEXT
+    ) : SensitiveAction {
+        override val label: String = "Export monthly ${format.label}"
     }
 
     data object RevealRecoveryKey : SensitiveAction {
@@ -111,6 +133,9 @@ data class VaultUiState(
     val selectedLedgerEntries: List<LendingEntry> = emptyList(),
     val selectedMonthKey: String = LedgerFormatting.currentMonthKey(),
     val selectedCategoryFilterId: String? = null,
+    val transactionSearchQuery: String = "",
+    val recurringBills: List<RecurringBill> = emptyList(),
+    val isMutatingRecurringBill: Boolean = false,
     val currentTab: VaultTab = VaultTab.OVERVIEW,
     val budgetAlerts: List<BudgetAlert> = emptyList(),
     val monthlyAnalytics: MonthlyAnalyticsSummary = MonthlyAnalyticsSummary(
@@ -125,12 +150,17 @@ data class VaultUiState(
         dailySeries = emptyList()
     ),
     val dueSettlementReminders: List<SharedLendingLedger> = emptyList(),
+    val splitExpenses: List<SharedExpenseSplit> = emptyList(),
+    val isMutatingSplit: Boolean = false,
     val syncStatus: VaultSyncStatus = VaultSyncStatus(),
     val hasMoreExpenses: Boolean = false,
     val isLoadingMoreExpenses: Boolean = false,
     val isLoadingSelectedMonth: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val localBiometricEnabled: Boolean = false,
+    val backgroundRemindersEnabled: Boolean = true,
+    val backgroundReminderIntervalHours: Int = LocalPreferencesStore.DEFAULT_REMINDER_INTERVAL_HOURS,
+    val defaultUpiId: String = "",
     val isAppLockedByBiometric: Boolean = false,
     val e2eeKeyLocked: Boolean = false,
     val e2eeKeyLockedReason: String? = null,
@@ -142,10 +172,41 @@ data class VaultUiState(
     val pendingSignOutConfirmed: Boolean = false,
     val revealedRecoveryKey: String? = null,
     val exportReportText: String? = null,
+    val pendingStatementExportFormat: StatementExportFormat? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val isLoading: Boolean = true
-)
+) {
+    val activeSplits: List<SharedExpenseSplit>
+        get() = splitExpenses.filter { !it.isSettled }
+
+    val settledSplits: List<SharedExpenseSplit>
+        get() = splitExpenses.filter { it.isSettled }
+
+    val splitsIOwe: List<SharedExpenseSplit>
+        get() = splitExpenses.filter { it.isOwedBy(uid) }
+
+    val splitsOwedToMe: List<SharedExpenseSplit>
+        get() = splitExpenses.filter { it.payerUid == uid && it.unpaidFriendShares.isNotEmpty() }
+
+    val friendNetBalances: List<FriendNetBalanceSummary>
+        get() = FriendNetBalanceAggregator.aggregate(viewerUid = uid, splits = splitExpenses)
+
+    val dueRecurringBillsCount: Int
+        get() = recurringBills.count { RecurringScheduleMath.isDueNow(it) }
+
+    val pendingClaimedConfirmationsCount: Int
+        get() = splitsOwedToMe.sumOf { it.claimedFriendShares.size }
+
+    val totalIOweCents: Long
+        get() = splitsIOwe.sumOf { it.amountOwedBy(uid) }
+
+    val totalOwedToMeCents: Long
+        get() = splitsOwedToMe.sumOf { it.amountOwedTo(uid) }
+
+    val pendingSplitReminderCount: Int
+        get() = splitsIOwe.size + splitsOwedToMe.sumOf { it.unpaidFriendShares.size }
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class VaultViewModel(
@@ -158,7 +219,11 @@ class VaultViewModel(
     private val receiptScanner: ReceiptScannerService,
     private val notifier: BudgetAlertNotifier,
     private val prefsStore: LocalPreferencesStore,
-    private val networkMonitor: NetworkConnectivityObserver
+    private val networkMonitor: NetworkConnectivityObserver,
+    private val splitExpenseDataSource: SplitExpenseDataSource = NoOpSplitExpenseDataSource,
+    private val resumeFirestoreNetwork: () -> Unit = {},
+    private val reminderScheduler: BackgroundReminderScheduler = NoOpBackgroundReminderScheduler,
+    private val recurringBillsDataSource: RecurringBillsDataSource = NoOpRecurringBillsDataSource
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -177,6 +242,7 @@ class VaultViewModel(
     val keyRevisionState: StateFlow<Int> = keyRevisionFlow.asStateFlow()
     private val postedAlertIds = mutableSetOf<String>()
     private val postedReminderIds = mutableSetOf<String>()
+    private val postedSplitReminderKeys = mutableSetOf<String>()
 
     // Single-generation lifecycle jobs to prevent duplicate listeners across retries/reconnects
     private var bootstrapJob: Job? = null
@@ -217,6 +283,8 @@ class VaultViewModel(
         private const val STREAM_PREVIOUS_MONTH = "previous_month"
         private const val STREAM_SHARED_LEDGERS = "shared_ledgers"
         private const val STREAM_LEDGER_ENTRIES = "ledger_entries"
+        private const val STREAM_SPLIT_EXPENSES = "split_expenses"
+        private const val STREAM_RECURRING_BILLS = "recurring_bills"
     }
 
     init {
@@ -258,6 +326,34 @@ class VaultViewModel(
                 } else {
                     _uiState.update { it.copy(localBiometricEnabled = localEnabled) }
                 }
+            }
+        }
+
+        // Keep WorkManager periodic split due reminder schedule synced with user preferences.
+        viewModelScope.launch {
+            combine(
+                prefsStore.backgroundRemindersEnabledFlow,
+                prefsStore.backgroundReminderIntervalHoursFlow
+            ) { enabled, hours -> enabled to hours }
+                .distinctUntilChanged()
+                .collectLatest { (enabled, hours) ->
+                    _uiState.update {
+                        it.copy(
+                            backgroundRemindersEnabled = enabled,
+                            backgroundReminderIntervalHours = hours
+                        )
+                    }
+                    if (enabled) {
+                        reminderScheduler.schedulePeriodicReminders(hours)
+                    } else {
+                        reminderScheduler.cancelPeriodicReminders()
+                    }
+                }
+        }
+
+        viewModelScope.launch {
+            prefsStore.defaultUpiIdFlow.collectLatest { upi ->
+                _uiState.update { it.copy(defaultUpiId = upi) }
             }
         }
     }
@@ -848,6 +944,137 @@ class VaultViewModel(
                     }
                 }
             }
+
+            // Real-time Group Split Expenses & Automatic Due Reminders stream
+            launch {
+                splitExpenseDataSource.observeSplitExpensesWithSync(uid).collect { event ->
+                    when (event) {
+                        SyncStreamEvent.Connecting ->
+                            updateStreamState(STREAM_SPLIT_EXPENSES, StreamSyncState.Syncing)
+
+                        is SyncStreamEvent.Retrying ->
+                            updateStreamState(
+                                STREAM_SPLIT_EXPENSES,
+                                StreamSyncState.Retrying(
+                                    attempt = event.attempt,
+                                    maxAttempts = event.maxAttempts,
+                                    nextDelayMs = event.nextDelayMs,
+                                    message = event.message
+                                )
+                            )
+
+                        is SyncStreamEvent.Failed ->
+                            updateStreamState(
+                                STREAM_SPLIT_EXPENSES,
+                                StreamSyncState.Error(
+                                    kind = event.kind,
+                                    message = event.message,
+                                    failedOperation = event.failedOperation ?: "LIST shared_expenses",
+                                    diagnosticCode = event.diagnosticCode
+                                )
+                            )
+
+                        is SyncStreamEvent.Data -> {
+                            val snap = event.snapshot
+                            val splits = snap.data
+                            updateStreamState(
+                                STREAM_SPLIT_EXPENSES,
+                                StreamSyncState.Synced(
+                                    isFromCache = snap.isFromCache,
+                                    hasPendingWrites = snap.hasPendingWrites,
+                                    syncedAtMs = snap.syncedAtMs
+                                )
+                            )
+                            processSplitReminders(splits)
+                            _uiState.update { it.copy(splitExpenses = splits) }
+                        }
+                    }
+                }
+            }
+
+            // Encrypted Recurring Bills stream (rent, subscriptions, daily commute)
+            launch {
+                recurringBillsDataSource.observeRecurringBillsWithSync(uid, keyRevisionFlow).collect { event ->
+                    when (event) {
+                        SyncStreamEvent.Connecting ->
+                            updateStreamState(STREAM_RECURRING_BILLS, StreamSyncState.Syncing)
+
+                        is SyncStreamEvent.Retrying ->
+                            updateStreamState(
+                                STREAM_RECURRING_BILLS,
+                                StreamSyncState.Retrying(
+                                    attempt = event.attempt,
+                                    maxAttempts = event.maxAttempts,
+                                    nextDelayMs = event.nextDelayMs,
+                                    message = event.message
+                                )
+                            )
+
+                        is SyncStreamEvent.Failed ->
+                            updateStreamState(
+                                STREAM_RECURRING_BILLS,
+                                StreamSyncState.Error(
+                                    kind = event.kind,
+                                    message = event.message,
+                                    failedOperation = event.failedOperation ?: "LIST users/{uid}/recurring_transactions",
+                                    diagnosticCode = event.diagnosticCode
+                                )
+                            )
+
+                        is SyncStreamEvent.Data -> {
+                            val snap = event.snapshot
+                            updateStreamState(
+                                STREAM_RECURRING_BILLS,
+                                StreamSyncState.Synced(
+                                    isFromCache = snap.isFromCache,
+                                    hasPendingWrites = snap.hasPendingWrites,
+                                    syncedAtMs = snap.syncedAtMs
+                                )
+                            )
+                            _uiState.update { it.copy(recurringBills = snap.data) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun processSplitReminders(splits: List<SharedExpenseSplit>) {
+        splits.forEach { split ->
+            if (split.payerUid == uid) {
+                // Payer receives live confirmation nudges whenever a friend taps "I've Paid"
+                split.nonPayerShares.forEach { share ->
+                    val claimNotifId = com.example.notifications.SplitReminderEvaluator
+                        .claimNotificationKey(split.id, share.uid)
+                    if (share.isClaimedPaid) {
+                        val claimKey = "${claimNotifId}_${share.claimedPaidAtMs}"
+                        if (postedSplitReminderKeys.add(claimKey)) {
+                            notifier.postSplitDueReminder(
+                                splitId = claimNotifId,
+                                title = "Confirm Payment: ${split.title}",
+                                message = split.formatPayerConfirmationMessage(share.uid)
+                            )
+                        }
+                    } else {
+                        notifier.cancelSplitDueReminder(claimNotifId)
+                    }
+                }
+                return@forEach
+            }
+            val myShare = split.shareFor(uid) ?: return@forEach
+            if (myShare.isPaid || myShare.isClaimedPaid) {
+                // Dismiss active debtor reminder once confirmed Paid or while awaiting confirmation
+                notifier.cancelSplitDueReminder(split.id)
+            } else {
+                val reminderKey = "${split.id}_${myShare.lastRemindedAtMs}_${myShare.status.wireValue}"
+                if (postedSplitReminderKeys.add(reminderKey)) {
+                    notifier.postSplitDueReminder(
+                        splitId = split.id,
+                        title = "Payment Reminder: ${split.title}",
+                        message = split.formatDebtorReminderMessage(uid)
+                    )
+                }
+            }
         }
     }
 
@@ -901,6 +1128,7 @@ class VaultViewModel(
 
     private fun hasRecoverableSyncIssue(): Boolean {
         if (!userInitializedOnServer) return true
+        if (syncJob?.isActive != true && bootstrapJob?.isActive != true) return true
         return streamStates.values.any { state ->
             when (state) {
                 is StreamSyncState.Retrying -> true
@@ -911,6 +1139,7 @@ class VaultViewModel(
     }
 
     private fun recoverIfNeededOnReconnect() {
+        resumeFirestoreNetwork()
         if (hasRecoverableSyncIssue()) {
             bootstrap(isManualRetry = false)
         }
@@ -921,6 +1150,7 @@ class VaultViewModel(
      * bootstrap + Firestore streams without clearing currently rendered vault data.
      */
     fun retrySync() {
+        resumeFirestoreNetwork()
         bootstrap(isManualRetry = true)
     }
 
@@ -996,6 +1226,11 @@ class VaultViewModel(
 
     fun selectTab(tab: VaultTab) {
         _uiState.update { it.copy(currentTab = tab) }
+        val onlineNow = networkMonitor.isCurrentlyOnline()
+        if (onlineNow && hasRecoverableSyncIssue()) {
+            resumeFirestoreNetwork()
+            bootstrap(isManualRetry = false)
+        }
     }
 
     fun shiftMonth(delta: Int) {
@@ -1012,6 +1247,10 @@ class VaultViewModel(
         _uiState.update { it.copy(selectedCategoryFilterId = categoryId) }
     }
 
+    fun setTransactionSearchQuery(query: String) {
+        _uiState.update { it.copy(transactionSearchQuery = query) }
+    }
+
     fun selectLedger(ledgerId: String?) {
         pendingSelectedLedgerId = null
         selectedLedgerIdFlow.value = ledgerId
@@ -1021,6 +1260,44 @@ class VaultViewModel(
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             prefsStore.setThemeMode(mode)
+        }
+    }
+
+    fun setBackgroundRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setBackgroundRemindersEnabled(enabled)
+            val hours = _uiState.value.backgroundReminderIntervalHours
+            if (enabled) {
+                reminderScheduler.schedulePeriodicReminders(hours)
+                _uiState.update {
+                    it.copy(statusMessage = "Background payment reminders enabled (every ${hours}h)")
+                }
+            } else {
+                reminderScheduler.cancelPeriodicReminders()
+                _uiState.update {
+                    it.copy(statusMessage = "Background payment reminders paused")
+                }
+            }
+        }
+    }
+
+    fun setBackgroundReminderIntervalHours(hours: Int) {
+        val safeHours = LocalPreferencesStore.normalizeReminderIntervalHours(hours)
+        viewModelScope.launch {
+            prefsStore.setBackgroundReminderIntervalHours(safeHours)
+            if (_uiState.value.backgroundRemindersEnabled) {
+                reminderScheduler.schedulePeriodicReminders(safeHours)
+            }
+            _uiState.update {
+                it.copy(statusMessage = "Background reminders will check every ${safeHours} hours")
+            }
+        }
+    }
+
+    fun checkDueRemindersNow() {
+        reminderScheduler.triggerImmediateCheck()
+        _uiState.update {
+            it.copy(statusMessage = "Checking unpaid split reminders in background...")
         }
     }
 
@@ -1063,14 +1340,17 @@ class VaultViewModel(
                 _uiState.update { it.copy(isAppLockedByBiometric = true) }
             }
         }
-        // Check listener health on foreground resume and recover stalled transient streams.
+        // Check listener health on foreground resume and keep live Firestore gRPC stream awake.
         val onlineNow = networkMonitor.isCurrentlyOnline()
         if (onlineNow != isNetworkOnline) {
             isNetworkOnline = onlineNow
             publishSyncStatus()
         }
-        if (onlineNow && hasRecoverableSyncIssue()) {
-            bootstrap(isManualRetry = false)
+        if (onlineNow) {
+            resumeFirestoreNetwork()
+            if (hasRecoverableSyncIssue()) {
+                bootstrap(isManualRetry = false)
+            }
         }
     }
 
@@ -1091,7 +1371,7 @@ class VaultViewModel(
     }
 
     fun consumeExportReport() {
-        _uiState.update { it.copy(exportReportText = null) }
+        _uiState.update { it.copy(exportReportText = null, pendingStatementExportFormat = null) }
     }
 
     fun cancelSensitiveAction() {
@@ -1103,13 +1383,17 @@ class VaultViewModel(
             _uiState.update { it.copy(isScanningReceipt = true, errorMessage = null) }
             val catNames = _uiState.value.categories.map { it.name }
             val currency = _uiState.value.profile?.currencyCode ?: "USD"
-            receiptScanner.scanReceipt(uri, catNames, currency)
+            receiptScanner.scanReceipt(uid, uri, catNames, currency)
                 .onSuccess { scanned ->
                     _uiState.update {
                         it.copy(
                             isScanningReceipt = false,
                             scannedReceiptDraft = scanned,
-                            statusMessage = "Receipt scanned: ${scanned.merchant}"
+                            statusMessage = if (scanned.warnings.isEmpty()) {
+                                "Receipt extracted on-device. Please review & confirm before saving."
+                            } else {
+                                "Receipt extracted with items to verify. Please review before saving."
+                            }
                         )
                     }
                 }
@@ -1118,10 +1402,22 @@ class VaultViewModel(
                         it.copy(
                             isScanningReceipt = false,
                             errorMessage = err.localizedMessage
-                                ?: "Receipt scan failed. You can still enter details manually."
+                                ?: "On-device receipt scan failed. You can still enter details manually."
                         )
                     }
                 }
+        }
+    }
+
+    fun cleanupTempReceiptUri(uri: Uri?) {
+        receiptScanner.cleanupTempCaptureUri(uri)
+    }
+
+    fun reportCameraPermissionDenied() {
+        _uiState.update {
+            it.copy(
+                errorMessage = "Camera permission denied. You can pick a receipt from Photos or enter the expense manually."
+            )
         }
     }
 
@@ -1133,9 +1429,20 @@ class VaultViewModel(
         paymentMethod: String,
         occurredAtMs: Long,
         receiptScanned: Boolean,
-        receiptItems: List<String>
+        receiptItems: List<String>,
+        splitWithFriends: List<FriendRecord> = emptyList(),
+        splitType: SplitType = SplitType.EQUAL,
+        payerShareCents: Long? = null,
+        customFriendSharesCents: Map<String, Long> = emptyMap(),
+        payerUpiId: String = ""
     ) {
         if (_uiState.value.isSubmittingExpense) return
+        val currency = _uiState.value.profile?.currencyCode ?: "USD"
+        val validSplitFriends = splitWithFriends
+            .filter { it.isRegistered && !it.linkedUid.isNullOrBlank() && it.linkedUid != uid }
+            .distinctBy { it.linkedUid }
+        val normalizedUpi = UpiPaymentHelper.normalizeUpiId(payerUpiId)
+
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmittingExpense = true, errorMessage = null) }
             try {
@@ -1150,11 +1457,55 @@ class VaultViewModel(
                     receiptScanned = receiptScanned,
                     receiptItems = receiptItems
                 ).onSuccess {
-                    _uiState.update {
-                        it.copy(
-                            scannedReceiptDraft = null,
-                            statusMessage = "Expense encrypted & synced to cloud vault"
+                    if (validSplitFriends.isNotEmpty()) {
+                        if (UpiPaymentHelper.isValidUpiId(normalizedUpi)) {
+                            prefsStore.setDefaultUpiId(normalizedUpi)
+                        }
+                        val splitResult = splitExpenseDataSource.createSplitExpense(
+                            payerUid = uid,
+                            payerName = displayName,
+                            title = merchant,
+                            note = note,
+                            categoryId = categoryId,
+                            currencyCode = currency,
+                            totalAmountCents = amountCents,
+                            selectedFriends = validSplitFriends,
+                            splitType = splitType,
+                            payerShareCents = payerShareCents,
+                            customFriendSharesCents = customFriendSharesCents,
+                            payerUpiId = normalizedUpi
                         )
+                        splitResult.fold(
+                            onSuccess = { createdSplit ->
+                                val splitSummary = if (createdSplit.splitType == SplitType.CUSTOM) {
+                                    "custom amounts"
+                                } else {
+                                    val perFriend = createdSplit.unpaidFriendShares.firstOrNull()?.shareCents ?: 0L
+                                    "${LedgerFormatting.formatCents(perFriend, currency)} each"
+                                }
+                                _uiState.update {
+                                    it.copy(
+                                        scannedReceiptDraft = null,
+                                        statusMessage = "Expense saved & split ($splitSummary) · Live reminders sent to ${validSplitFriends.size} friend${if (validSplitFriends.size > 1) "s" else ""}"
+                                    )
+                                }
+                            },
+                            onFailure = { splitErr ->
+                                _uiState.update {
+                                    it.copy(
+                                        scannedReceiptDraft = null,
+                                        errorMessage = "Expense saved, but split reminder failed: ${splitErr.localizedMessage ?: "Please check Firestore rules."}"
+                                    )
+                                }
+                            }
+                        )
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                scannedReceiptDraft = null,
+                                statusMessage = "Expense encrypted & synced to cloud vault"
+                            )
+                        }
                     }
                 }.onFailure { err ->
                     refreshKeyStatus()
@@ -1165,6 +1516,361 @@ class VaultViewModel(
             } finally {
                 _uiState.update { it.copy(isSubmittingExpense = false) }
             }
+        }
+    }
+
+    fun updateExpense(
+        existing: ExpenseItem,
+        categoryId: String,
+        merchant: String,
+        amountCents: Long,
+        note: String,
+        paymentMethod: String,
+        occurredAtMs: Long
+    ) {
+        if (_uiState.value.isSubmittingExpense) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingExpense = true, errorMessage = null) }
+            try {
+                repository.updateExpense(
+                    uid = uid,
+                    existing = existing,
+                    categoryId = categoryId,
+                    merchant = merchant,
+                    amountCents = amountCents,
+                    note = note,
+                    paymentMethod = paymentMethod,
+                    occurredAtMs = occurredAtMs
+                ).onSuccess {
+                    if (paginatedOlderExpenses.any { it.id == existing.id }) {
+                        paginatedOlderExpenses = repository.redecryptCachedPaginatedExpenses(uid)
+                        publishMergedExpenses()
+                    }
+                    _uiState.update {
+                        it.copy(statusMessage = "Expense updated & re-encrypted to cloud vault")
+                    }
+                }.onFailure { err ->
+                    refreshKeyStatus()
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to update expense.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isSubmittingExpense = false) }
+            }
+        }
+    }
+
+    fun saveRecurringBill(bill: RecurringBill) {
+        if (_uiState.value.isMutatingRecurringBill) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRecurringBill = true, errorMessage = null) }
+            try {
+                recurringBillsDataSource.saveRecurringBill(uid, bill)
+                    .onSuccess { saved ->
+                        _uiState.update {
+                            it.copy(statusMessage = "Recurring bill \"${saved.title}\" encrypted & saved")
+                        }
+                    }
+                    .onFailure { err ->
+                        refreshKeyStatus()
+                        _uiState.update {
+                            it.copy(errorMessage = err.localizedMessage ?: "Unable to save recurring bill.")
+                        }
+                    }
+            } finally {
+                _uiState.update { it.copy(isMutatingRecurringBill = false) }
+            }
+        }
+    }
+
+    fun toggleRecurringBillActive(bill: RecurringBill, active: Boolean) {
+        if (_uiState.value.isMutatingRecurringBill) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRecurringBill = true, errorMessage = null) }
+            try {
+                recurringBillsDataSource.toggleRecurringBillActive(uid, bill, active)
+                    .onSuccess {
+                        val verb = if (active) "resumed" else "paused"
+                        _uiState.update {
+                            it.copy(statusMessage = "Recurring bill \"${bill.title}\" $verb")
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(errorMessage = err.localizedMessage ?: "Unable to update recurring bill.")
+                        }
+                    }
+            } finally {
+                _uiState.update { it.copy(isMutatingRecurringBill = false) }
+            }
+        }
+    }
+
+    fun deleteRecurringBill(bill: RecurringBill) {
+        if (_uiState.value.isMutatingRecurringBill) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRecurringBill = true, errorMessage = null) }
+            try {
+                recurringBillsDataSource.deleteRecurringBill(uid, bill.id)
+                    .onSuccess {
+                        _uiState.update {
+                            it.copy(statusMessage = "Deleted recurring bill \"${bill.title}\"")
+                        }
+                    }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(errorMessage = err.localizedMessage ?: "Unable to delete recurring bill.")
+                        }
+                    }
+            } finally {
+                _uiState.update { it.copy(isMutatingRecurringBill = false) }
+            }
+        }
+    }
+
+    fun logRecurringBillNow(bill: RecurringBill) {
+        if (_uiState.value.isMutatingRecurringBill || _uiState.value.isSubmittingExpense) return
+        if (bill.decryptionError) {
+            _uiState.update {
+                it.copy(errorMessage = "Unlock your vault encryption key before logging this recurring bill.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingRecurringBill = true, errorMessage = null) }
+            try {
+                val now = System.currentTimeMillis()
+                val notePrefix = "Recurring (${bill.cadence.label})"
+                val fullNote = if (bill.note.isBlank()) notePrefix else "$notePrefix · ${bill.note}"
+                repository.addExpense(
+                    uid = uid,
+                    categoryId = bill.categoryId,
+                    merchant = bill.title,
+                    amountCents = bill.amountCents,
+                    note = fullNote,
+                    paymentMethod = bill.paymentMethod,
+                    occurredAtMs = now,
+                    receiptScanned = false,
+                    receiptItems = emptyList()
+                ).onSuccess {
+                    val nextDue = RecurringScheduleMath.advanceNextDue(
+                        currentDueMs = bill.nextDueAtMs,
+                        cadence = bill.cadence,
+                        nowMs = now
+                    )
+                    recurringBillsDataSource.advanceRecurringBillNextDue(uid, bill, nextDue)
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Logged \"${bill.title}\" · Next due ${LedgerFormatting.formatShortDate(nextDue)}"
+                        )
+                    }
+                }.onFailure { err ->
+                    refreshKeyStatus()
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to log recurring bill.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isMutatingRecurringBill = false) }
+            }
+        }
+    }
+
+    fun settleAllSplitsForFriend(summary: FriendNetBalanceSummary) {
+        if (_uiState.value.isMutatingSplit) return
+        if (summary.settleableByMeSplitIds.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingSplit = true, errorMessage = null) }
+            try {
+                splitExpenseDataSource.settleAllForFriend(
+                    splitIds = summary.settleableByMeSplitIds,
+                    targetUid = summary.friendUid,
+                    actorUid = uid
+                ).onSuccess { settledCount ->
+                    summary.settleableByMeSplitIds.forEach { splitId ->
+                        val claimNotifId = com.example.notifications.SplitReminderEvaluator
+                            .claimNotificationKey(splitId, summary.friendUid)
+                        notifier.cancelSplitDueReminder(claimNotifId)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Settled $settledCount bill${if (settledCount == 1) "" else "s"} with ${summary.friendName}!"
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to settle all bills for ${summary.friendName}.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isMutatingSplit = false) }
+            }
+        }
+    }
+
+    fun claimAllSplitsPaidForFriend(summary: FriendNetBalanceSummary, claimNote: String = "") {
+        if (_uiState.value.isMutatingSplit) return
+        if (summary.claimableByMeSplitIds.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingSplit = true, errorMessage = null) }
+            try {
+                splitExpenseDataSource.claimAllPaidForPayer(
+                    splitIds = summary.claimableByMeSplitIds,
+                    actorUid = uid,
+                    claimNote = claimNote
+                ).onSuccess { claimedCount ->
+                    summary.claimableByMeSplitIds.forEach { splitId ->
+                        notifier.cancelSplitDueReminder(splitId)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Sent payment confirmation nudge to ${summary.friendName} across $claimedCount bill${if (claimedCount == 1) "" else "s"}."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to mark bills as paid.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isMutatingSplit = false) }
+            }
+        }
+    }
+
+    fun markSplitParticipantPaid(splitId: String, targetUid: String) {
+        if (_uiState.value.isMutatingSplit) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingSplit = true, errorMessage = null) }
+            try {
+                splitExpenseDataSource.markParticipantPaid(
+                    splitId = splitId,
+                    targetUid = targetUid,
+                    actorUid = uid
+                ).onSuccess { updated ->
+                    val friendName = updated.shares[targetUid]?.displayName ?: "Friend"
+                    val msg = if (updated.isSettled) {
+                        "$friendName confirmed Paid · Split \"${updated.title}\" is fully settled!"
+                    } else {
+                        "$friendName confirmed Paid · Reminders stopped for $friendName."
+                    }
+                    _uiState.update { it.copy(statusMessage = msg) }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to update payment status.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isMutatingSplit = false) }
+            }
+        }
+    }
+
+    fun claimSplitPaid(splitId: String, claimNote: String = "") {
+        if (_uiState.value.isMutatingSplit) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingSplit = true, errorMessage = null) }
+            try {
+                splitExpenseDataSource.claimParticipantPaid(
+                    splitId = splitId,
+                    actorUid = uid,
+                    claimNote = claimNote
+                ).onSuccess { updated ->
+                    notifier.cancelSplitDueReminder(splitId)
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Confirmation nudge sent to ${updated.payerName}. Reminders paused while awaiting confirmation."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to mark payment as sent.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isMutatingSplit = false) }
+            }
+        }
+    }
+
+    fun declineSplitPaymentClaim(splitId: String, targetUid: String) {
+        if (_uiState.value.isMutatingSplit) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingSplit = true, errorMessage = null) }
+            try {
+                splitExpenseDataSource.declinePaymentClaim(
+                    splitId = splitId,
+                    targetUid = targetUid,
+                    actorUid = uid
+                ).onSuccess { updated ->
+                    val friendName = updated.shares[targetUid]?.displayName ?: "Friend"
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Marked as not received for $friendName. Reminders resumed."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to update payment claim.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isMutatingSplit = false) }
+            }
+        }
+    }
+
+    fun remindSplitParticipant(splitId: String, targetUid: String) {
+        if (_uiState.value.isMutatingSplit) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutatingSplit = true, errorMessage = null) }
+            try {
+                splitExpenseDataSource.sendReminderPing(
+                    splitId = splitId,
+                    targetUid = targetUid,
+                    actorUid = uid
+                ).onSuccess { updated ->
+                    val friendName = updated.shares[targetUid]?.displayName ?: "Friend"
+                    _uiState.update {
+                        it.copy(statusMessage = "Live reminder ping sent to $friendName.")
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to send reminder.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isMutatingSplit = false) }
+            }
+        }
+    }
+
+    fun saveDefaultUpiId(rawUpiId: String) {
+        val clean = UpiPaymentHelper.normalizeUpiId(rawUpiId)
+        if (clean.isNotEmpty() && !UpiPaymentHelper.isValidUpiId(clean)) {
+            _uiState.update {
+                it.copy(errorMessage = "Enter a valid UPI ID (e.g. name@okicici) or leave empty to clear.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            prefsStore.setDefaultUpiId(clean)
+            _uiState.update {
+                it.copy(
+                    statusMessage = if (clean.isEmpty()) {
+                        "Default UPI ID cleared."
+                    } else {
+                        "Default UPI ID saved ($clean) for future splits."
+                    }
+                )
+            }
+        }
+    }
+
+    fun reportSplitPaymentFeedback(message: String, isError: Boolean = false) {
+        _uiState.update {
+            if (isError) it.copy(errorMessage = message) else it.copy(statusMessage = message)
         }
     }
 
@@ -1284,6 +1990,103 @@ class VaultViewModel(
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+                }
+        }
+    }
+
+    fun reverseLendingEntry(
+        ledger: SharedLendingLedger,
+        originalEntryId: String,
+        note: String = ""
+    ) {
+        if (_uiState.value.isSubmittingLendingEntry) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingLendingEntry = true, errorMessage = null) }
+            try {
+                repository.reverseLendingEntry(
+                    ledger = ledger,
+                    originalEntryId = originalEntryId,
+                    actorUid = uid,
+                    actorName = displayName,
+                    note = note
+                ).onSuccess {
+                    _uiState.update {
+                        it.copy(statusMessage = "Entry reversed & balance reconciled")
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to reverse lending entry.")
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isSubmittingLendingEntry = false) }
+            }
+        }
+    }
+
+    fun removeMemberFromLedger(
+        ledgerId: String,
+        targetUid: String,
+        rotateInvite: Boolean = true
+    ) {
+        viewModelScope.launch {
+            repository.removeMemberFromLedger(ledgerId, targetUid, rotateInvite)
+                .onSuccess { newCode ->
+                    val suffix = if (newCode != null) " New invite code: $newCode" else " Previous invite code revoked."
+                    _uiState.update { it.copy(statusMessage = "Member removed.$suffix") }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to remove member.")
+                    }
+                }
+        }
+    }
+
+    fun rotateLedgerInvite(ledgerId: String) {
+        viewModelScope.launch {
+            repository.rotateLedgerInvite(ledgerId)
+                .onSuccess { newCode ->
+                    _uiState.update { it.copy(statusMessage = "Invite code rotated to $newCode") }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to rotate invite code.")
+                    }
+                }
+        }
+    }
+
+    fun leaveSharedLedger(ledgerId: String) {
+        viewModelScope.launch {
+            repository.leaveSharedLedger(ledgerId, uid)
+                .onSuccess {
+                    if (_uiState.value.selectedLedgerId == ledgerId) {
+                        selectLedger(null)
+                    }
+                    _uiState.update { it.copy(statusMessage = "You left the shared ledger") }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to leave shared ledger.")
+                    }
+                }
+        }
+    }
+
+    fun deleteEmptyLedger(ledgerId: String) {
+        viewModelScope.launch {
+            repository.deleteEmptyLedger(ledgerId)
+                .onSuccess {
+                    if (_uiState.value.selectedLedgerId == ledgerId) {
+                        selectLedger(null)
+                    }
+                    _uiState.update { it.copy(statusMessage = "Empty shared ledger deleted") }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(errorMessage = err.localizedMessage ?: "Unable to delete shared ledger.")
+                    }
                 }
         }
     }
@@ -1476,8 +2279,23 @@ class VaultViewModel(
                     .onFailure { err -> _uiState.update { it.copy(errorMessage = err.localizedMessage) } }
             }
 
-            SensitiveAction.ExportMonthlyReport -> {
-                _uiState.update { it.copy(exportReportText = buildMonthlyReportText(it)) }
+            is SensitiveAction.ExportMonthlyReport -> {
+                when (action.format) {
+                    StatementExportFormat.TEXT -> {
+                        _uiState.update {
+                            it.copy(
+                                exportReportText = buildMonthlyReportText(it),
+                                pendingStatementExportFormat = StatementExportFormat.TEXT
+                            )
+                        }
+                    }
+                    StatementExportFormat.CSV,
+                    StatementExportFormat.PDF -> {
+                        _uiState.update {
+                            it.copy(pendingStatementExportFormat = action.format)
+                        }
+                    }
+                }
             }
 
             SensitiveAction.RevealRecoveryKey -> {
@@ -1508,6 +2326,8 @@ class VaultViewModel(
             }
 
             SensitiveAction.SignOut -> {
+                reminderScheduler.cancelPeriodicReminders()
+                viewModelScope.launch { prefsStore.clearSplitReminderHistory() }
                 repository.clearCachedPaginatedExpenses(uid)
                 _uiState.update { it.copy(pendingSignOutConfirmed = true) }
             }
@@ -1571,10 +2391,13 @@ class VaultViewModel(
             val crypto = VaultCryptoManager(appCtx)
             val totp = TotpManager(appCtx)
             val repo = VaultRepository(appCtx, crypto)
-            val scanner = ReceiptScannerService(appCtx)
+            val scanner = ReceiptScannerService(appCtx, crypto)
             val notifier = BudgetAlertNotifier(appCtx)
             val prefs = LocalPreferencesStore(appCtx)
             val network = AndroidNetworkSyncMonitor(appCtx)
+            val splitRepo = SplitExpenseRepository(appCtx)
+            val recurringRepo = RecurringBillsRepository(appCtx, crypto)
+            val scheduler = WorkManagerSplitReminderScheduler(appCtx)
             return VaultViewModel(
                 uid = uid,
                 displayName = displayName,
@@ -1585,7 +2408,13 @@ class VaultViewModel(
                 receiptScanner = scanner,
                 notifier = notifier,
                 prefsStore = prefs,
-                networkMonitor = network
+                networkMonitor = network,
+                splitExpenseDataSource = splitRepo,
+                resumeFirestoreNetwork = {
+                    runCatching { FirestoreProvider.getInstance(appCtx).enableNetwork() }
+                },
+                reminderScheduler = scheduler,
+                recurringBillsDataSource = recurringRepo
             ) as T
         }
     }

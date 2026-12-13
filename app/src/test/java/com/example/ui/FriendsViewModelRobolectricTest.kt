@@ -17,13 +17,13 @@ import com.example.friends.FriendRequest
 import com.example.friends.FriendRequestDataSource
 import com.example.friends.FriendRequestIdHelper
 import com.example.friends.FriendRequestStatus
-import com.example.friends.PhoneLookupResult
 import com.example.friends.PhoneNumberNormalizer
 import com.example.friends.PublicUserProfile
 import com.example.friends.RedeemInviteResult
 import com.example.friends.RelationshipStatus
 import com.example.friends.SmsInvitationHelper
 import com.example.friends.SmsInviteDraft
+import com.example.friends.UsernameValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -76,9 +76,7 @@ class FriendsViewModelRobolectricTest {
             SyncStreamEvent.Data(SyncSnapshot(null))
         )
         val directoryUsers = mutableListOf<PublicUserProfile>()
-        var phoneLookupHandler: (String) -> PhoneLookupResult = {
-            PhoneLookupResult.BackendUnavailable("Cloud Functions not deployed")
-        }
+        val claimedUsernames = mutableMapOf<String, String>() // normalized username -> uid
         var activeSubscriptions = 0
 
         override fun observeMyDirectoryProfileWithSync(uid: String): Flow<SyncStreamEvent<PublicUserProfile?>> =
@@ -94,13 +92,13 @@ class FriendsViewModelRobolectricTest {
             phoneVerified: Boolean,
             phoneLast4: String?
         ): Result<DiscoveryUpdateResult> {
+            val existing = (myDirFlow.value as? SyncStreamEvent.Data)?.snapshot?.data
             val profile = PublicUserProfile(
                 uid = uid,
                 displayName = displayName,
                 normalizedDisplayName = PhoneNumberNormalizer.normalizeDisplayName(displayName),
+                username = existing?.username,
                 discoverabilityEnabled = discoverabilityEnabled,
-                phoneDiscoverabilityEnabled = discoverabilityEnabled && phoneVerified && phoneDiscoverabilityEnabled,
-                phoneVerified = phoneVerified,
                 updatedAtMs = System.currentTimeMillis()
             )
             myDirFlow.value = SyncStreamEvent.Data(SyncSnapshot(profile))
@@ -120,8 +118,59 @@ class FriendsViewModelRobolectricTest {
             return Result.success(matches)
         }
 
-        override suspend fun searchByVerifiedPhone(e164Phone: String): PhoneLookupResult {
-            return phoneLookupHandler(e164Phone)
+        override suspend fun searchByUsername(
+            rawUsername: String,
+            excludeUid: String
+        ): Result<PublicUserProfile?> {
+            val normalized = UsernameValidator.normalize(rawUsername)
+            val match = directoryUsers.firstOrNull {
+                it.discoverabilityEnabled &&
+                    it.uid != excludeUid &&
+                    it.username == normalized
+            }
+            return Result.success(match)
+        }
+
+        override suspend fun claimOrRenameUsername(
+            uid: String,
+            displayName: String,
+            rawUsername: String,
+            discoverabilityEnabled: Boolean
+        ): Result<PublicUserProfile> {
+            val validationError = UsernameValidator.validate(rawUsername)
+            if (validationError != null) return Result.failure(IllegalArgumentException(validationError))
+            val normalized = UsernameValidator.normalize(rawUsername)
+            val existingOwner = claimedUsernames[normalized]
+            if (existingOwner != null && existingOwner != uid) {
+                return Result.failure(IllegalStateException("Username @$normalized is already taken."))
+            }
+            claimedUsernames.entries.removeIf { it.value == uid }
+            claimedUsernames[normalized] = uid
+            val profile = PublicUserProfile(
+                uid = uid,
+                displayName = displayName,
+                normalizedDisplayName = PhoneNumberNormalizer.normalizeDisplayName(displayName),
+                username = normalized,
+                discoverabilityEnabled = discoverabilityEnabled,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            myDirFlow.value = SyncStreamEvent.Data(SyncSnapshot(profile))
+            return Result.success(profile)
+        }
+
+        override suspend fun releaseUsername(uid: String): Result<PublicUserProfile> {
+            claimedUsernames.entries.removeIf { it.value == uid }
+            val prev = (myDirFlow.value as? SyncStreamEvent.Data)?.snapshot?.data
+            val profile = PublicUserProfile(
+                uid = uid,
+                displayName = prev?.displayName ?: "User",
+                normalizedDisplayName = prev?.normalizedDisplayName ?: "user",
+                username = null,
+                discoverabilityEnabled = prev?.discoverabilityEnabled ?: false,
+                updatedAtMs = System.currentTimeMillis()
+            )
+            myDirFlow.value = SyncStreamEvent.Data(SyncSnapshot(profile))
+            return Result.success(profile)
         }
     }
 
@@ -374,16 +423,17 @@ class FriendsViewModelRobolectricTest {
     }
 
     @Test
-    fun `name search excludes non-discoverable and self, mobile lookup handles backend unavailable and rate limits honestly`() =
+    fun `name and username search exclude non-discoverable and self, and username claim enforces uniqueness and reserved handles`() =
         runTest(testDispatcher) {
             val contacts = FakeContactSource()
             val requests = FakeRequestSource(contacts)
             val discovery = FakeDiscoverySource().apply {
                 directoryUsers += listOf(
-                    PublicUserProfile("uid_me", "Aarav Me", "aarav me", discoverabilityEnabled = true),
-                    PublicUserProfile("uid_bob", "Aarav Sharma", "aarav sharma", discoverabilityEnabled = true),
-                    PublicUserProfile("uid_hidden", "Aarav Hidden", "aarav hidden", discoverabilityEnabled = false)
+                    PublicUserProfile("uid_me", "Aarav Me", "aarav me", username = "aarav_me", discoverabilityEnabled = true),
+                    PublicUserProfile("uid_bob", "Aarav Sharma", "aarav sharma", username = "bob_sharma", discoverabilityEnabled = true),
+                    PublicUserProfile("uid_hidden", "Aarav Hidden", "aarav hidden", username = "hidden_user", discoverabilityEnabled = false)
                 )
+                claimedUsernames["bob_sharma"] = "uid_bob"
             }
             val network = FakeNetworkObserver(true)
             val keyRev = MutableStateFlow(0)
@@ -396,7 +446,6 @@ class FriendsViewModelRobolectricTest {
                 contactDataSource = contacts,
                 networkMonitor = network,
                 sharedKeyRevisionFlow = keyRev,
-                readLinkedAuthPhone = { null },
                 searchDebounceMs = 0L
             )
             advanceUntilIdle()
@@ -412,33 +461,42 @@ class FriendsViewModelRobolectricTest {
             assertTrue(vm.uiState.value.searchResults.isEmpty())
             assertFalse(vm.uiState.value.hasExecutedSearch)
 
-            // Switch to verified mobile search -> surfaces honest BackendUnavailable notice
-            vm.setSearchMode(DiscoverySearchMode.MOBILE)
-            vm.onSearchQueryChanged("9876543210")
-            vm.submitMobileSearch()
+            // Switch to @username search -> rejects invalid/reserved handles cleanly
+            vm.setSearchMode(DiscoverySearchMode.USERNAME)
+            vm.onSearchQueryChanged("@admin")
+            vm.submitUsernameSearch()
             advanceUntilIdle()
-            assertNotNull(vm.uiState.value.searchInfoNotice)
+            assertNotNull(vm.uiState.value.searchError)
             assertTrue(vm.uiState.value.searchResults.isEmpty())
 
-            // Simulate RateLimited from server
-            discovery.phoneLookupHandler = {
-                PhoneLookupResult.RateLimited(retryAfterSeconds = 45, message = "Rate limited: wait 45s")
-            }
-            vm.submitMobileSearch()
-            advanceUntilIdle()
-            assertEquals("Rate limited: wait 45s", vm.uiState.value.searchError)
-
-            // Simulate Found from deployed HMAC backend
-            discovery.phoneLookupHandler = {
-                PhoneLookupResult.Found(
-                    PublicUserProfile("uid_bob", "Aarav Sharma", "aarav sharma", true, true, true)
-                )
-            }
-            vm.submitMobileSearch()
+            // Valid @username search finds discoverable Bob
+            vm.onSearchQueryChanged("@bob_sharma")
+            vm.submitUsernameSearch()
             advanceUntilIdle()
             assertNull(vm.uiState.value.searchError)
             assertEquals(1, vm.uiState.value.searchResults.size)
             assertEquals("uid_bob", vm.uiState.value.searchResults.first().uid)
+
+            // Non-discoverable username is hidden
+            vm.onSearchQueryChanged("@hidden_user")
+            vm.submitUsernameSearch()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.searchResults.isEmpty())
+
+            // Claiming taken username surfaces clean conflict error
+            vm.claimOrRenameUsername("bob_sharma")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.errorMessage?.contains("already taken", ignoreCase = true) == true)
+
+            // Claiming available username succeeds and updates directory profile
+            vm.claimOrRenameUsername("aarav_ledger")
+            advanceUntilIdle()
+            assertEquals("aarav_ledger", vm.uiState.value.myDirectoryProfile?.username)
+
+            // Releasing username clears handle cleanly
+            vm.releaseUsername()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.myDirectoryProfile?.username)
         }
 
     @Test
@@ -458,7 +516,6 @@ class FriendsViewModelRobolectricTest {
                 contactDataSource = contacts,
                 networkMonitor = network,
                 sharedKeyRevisionFlow = keyRev,
-                readLinkedAuthPhone = { null },
                 searchDebounceMs = 0L
             )
             advanceUntilIdle()
@@ -523,7 +580,6 @@ class FriendsViewModelRobolectricTest {
                 contactDataSource = contacts,
                 networkMonitor = network,
                 sharedKeyRevisionFlow = keyRev,
-                readLinkedAuthPhone = { null },
                 searchDebounceMs = 0L
             )
             advanceUntilIdle()
@@ -620,7 +676,6 @@ class FriendsViewModelRobolectricTest {
                 contactDataSource = contacts,
                 networkMonitor = network,
                 sharedKeyRevisionFlow = keyRev,
-                readLinkedAuthPhone = { null },
                 searchDebounceMs = 0L,
                 checkAuthAndAppCheckReadiness = { _, force ->
                     forceRefreshCalls.add(force)

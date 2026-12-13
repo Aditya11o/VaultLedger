@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
@@ -32,12 +33,14 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -55,12 +58,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ExpenseItem
+import com.example.data.ExpenseSearchFilter
 import com.example.data.FinancialAnalyticsEngine
 import com.example.data.LedgerFormatting
+import com.example.data.RecurringBill
 import com.example.data.SpendingCategory
 import com.example.ui.VaultUiState
 import com.example.ui.components.BudgetAlertBanner
 import com.example.ui.components.FittedAmountText
+import com.example.ui.components.OverviewSplitDuesCallout
+import com.example.ui.components.RecurringBillsSection
 import com.example.ui.components.ResponsiveButtonPair
 import com.example.ui.components.SecurityPill
 import com.example.ui.components.SyncStatusHeroPill
@@ -82,8 +89,16 @@ fun OverviewScreen(
     onScanReceiptClick: () -> Unit,
     onEditBudgetClick: () -> Unit,
     onSelectCategoryFilter: (String?) -> Unit,
+    onSearchQueryChange: (String) -> Unit = {},
+    onEditExpense: (ExpenseItem) -> Unit = {},
     onDeleteExpense: (ExpenseItem) -> Unit,
+    onAddRecurringBill: () -> Unit = {},
+    onEditRecurringBill: (RecurringBill) -> Unit = {},
+    onLogRecurringBillNow: (RecurringBill) -> Unit = {},
+    onToggleRecurringBillActive: (RecurringBill, Boolean) -> Unit = { _, _ -> },
+    onDeleteRecurringBill: (RecurringBill) -> Unit = {},
     onOpenFriendsTab: () -> Unit,
+    onOpenSplitsTab: () -> Unit = onOpenFriendsTab,
     onOpenVaultTab: () -> Unit = {},
     onRetrySync: () -> Unit = {},
     onLoadMoreExpenses: () -> Unit = {},
@@ -108,7 +123,15 @@ fun OverviewScreen(
 
     val categoryMap = state.categories.associateBy { it.id }
     val filteredExpenses = state.expenses.filter { exp ->
-        state.selectedCategoryFilterId == null || exp.categoryId == state.selectedCategoryFilterId
+        val matchesCategory = state.selectedCategoryFilterId == null ||
+            exp.categoryId == state.selectedCategoryFilterId
+        val matchesSearch = ExpenseSearchFilter.matches(
+            expense = exp,
+            categoryName = categoryMap[exp.categoryId]?.name.orEmpty(),
+            currencyCode = currency,
+            rawQuery = state.transactionSearchQuery
+        )
+        matchesCategory && matchesSearch
     }
 
     LazyColumn(
@@ -251,7 +274,7 @@ fun OverviewScreen(
                     ResponsiveButtonPair(
                         first = { btnModifier ->
                             VaultPrimaryButton(
-                                text = "AI Scan",
+                                text = "Scan Receipt",
                                 icon = Icons.Filled.DocumentScanner,
                                 onClick = onScanReceiptClick,
                                 colors = ButtonDefaults.buttonColors(
@@ -293,6 +316,16 @@ fun OverviewScreen(
         if (state.budgetAlerts.isNotEmpty()) {
             items(state.budgetAlerts.take(3), key = { it.id }) { alert ->
                 BudgetAlertBanner(alert = alert)
+            }
+        }
+
+        // Live Group Split Expense Dues & Reminders Callout
+        if (state.splitsIOwe.isNotEmpty() || state.splitsOwedToMe.isNotEmpty()) {
+            item(key = "overview_split_dues") {
+                OverviewSplitDuesCallout(
+                    state = state,
+                    onOpenSplits = onOpenSplitsTab
+                )
             }
         }
 
@@ -343,6 +376,54 @@ fun OverviewScreen(
                     }
                 }
             }
+        }
+
+        // Encrypted Recurring Bills (Rent, Subscriptions, Daily Commute)
+        item(key = "recurring_bills_section") {
+            RecurringBillsSection(
+                bills = state.recurringBills,
+                categories = state.categories,
+                currencyCode = currency,
+                isMutating = state.isMutatingRecurringBill || state.isSubmittingExpense,
+                onAddBill = onAddRecurringBill,
+                onEditBill = onEditRecurringBill,
+                onLogNow = onLogRecurringBillNow,
+                onToggleActive = onToggleRecurringBillActive,
+                onDeleteBill = onDeleteRecurringBill
+            )
+        }
+
+        // Transaction Search Bar (search by merchant, note, category, method, date, or amount)
+        item(key = "transaction_search_bar") {
+            OutlinedTextField(
+                value = state.transactionSearchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = { Text("Search merchant, note, date, or amount...") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = "Search transactions"
+                    )
+                },
+                trailingIcon = if (state.transactionSearchQuery.isNotEmpty()) {
+                    {
+                        IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.testTag("clear_transaction_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Clear search"
+                            )
+                        }
+                    }
+                } else null,
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("transaction_search_input")
+            )
         }
 
         // Category Filter Row
@@ -417,13 +498,21 @@ fun OverviewScreen(
                             modifier = Modifier.size(40.dp)
                         )
                         Text(
-                            text = "No Expenses Recorded Yet",
+                            text = if (state.transactionSearchQuery.isNotBlank()) {
+                                "No Matching Transactions"
+                            } else {
+                                "No Expenses Recorded Yet"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "Scan a receipt with AI or log an expense manually. Every entry is AES-256 encrypted before syncing to Firebase.",
+                            text = if (state.transactionSearchQuery.isNotBlank()) {
+                                "No expenses matched \"${state.transactionSearchQuery.trim()}\". Try another merchant, note, category, or date."
+                            } else {
+                                "Scan a receipt on-device with ML Kit OCR or log an expense manually. Every entry is AES-256 encrypted before syncing to Firebase."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -438,6 +527,7 @@ fun OverviewScreen(
                     expense = expense,
                     category = cat,
                     currencyCode = currency,
+                    onEdit = { onEditExpense(expense) },
                     onDelete = { onDeleteExpense(expense) }
                 )
             }
@@ -465,12 +555,17 @@ private fun ExpenseRowCard(
     expense: ExpenseItem,
     category: SpendingCategory?,
     currencyCode: String,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val accent = parseHexColor(category?.colorHex ?: "#10B981")
 
     VaultCard(
-        modifier = Modifier.testTag("expense_card_${expense.id}")
+        modifier = Modifier
+            .then(
+                if (!expense.decryptionError) Modifier.clickable(onClick = onEdit) else Modifier
+            )
+            .testTag("expense_card_${expense.id}")
     ) {
         Row(
             modifier = Modifier
@@ -510,8 +605,8 @@ private fun ExpenseRowCard(
                     )
                     if (expense.receiptScanned) {
                         Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = "AI Scanned Receipt",
+                            imageVector = Icons.Filled.DocumentScanner,
+                            contentDescription = "Receipt Scanned On-Device",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
@@ -554,10 +649,25 @@ private fun ExpenseRowCard(
                         softWrap = false
                     )
                 }
+                if (!expense.decryptionError) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("edit_expense_${expense.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "Edit expense",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onDelete,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(44.dp)
                         .testTag("delete_expense_${expense.id}")
                 ) {
                     Icon(

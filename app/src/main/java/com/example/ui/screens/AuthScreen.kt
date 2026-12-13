@@ -5,38 +5,35 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,202 +45,238 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.components.SecurityPill
+import com.example.ui.components.VaultCard
 import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultSpacing
 
+/**
+ * Google Sign-In ONLY authentication entry screen for VaultLedger.
+ * Uses Android Credential Manager + Firebase Authentication with verified Google accounts.
+ */
 @Composable
 fun AuthScreen(
     isSigningIn: Boolean,
     errorMessage: String?,
-    onGoogleSignInClick: () -> Unit
+    infoMessage: String?,
+    onContinueWithGoogle: () -> Unit,
+    onClearMessages: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    BoxWithConstraints(
-        modifier = Modifier
+    Box(
+        modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .systemBarsPadding(),
-        contentAlignment = Alignment.Center
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.surface,
+                        MaterialTheme.colorScheme.background
+                    )
+                )
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .testTag("auth_screen")
     ) {
-        val isCompact = maxWidth < 360.dp
-        val horizontalPadding = if (isCompact) 16.dp else 24.dp
-        val heroHeight = if (isCompact) 184.dp else 212.dp
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 560.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = horizontalPadding, vertical = 20.dp),
+                .padding(horizontal = VaultSpacing.ScreenHorizontal, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Hero Banner Card
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(heroHeight)
-                    .clip(RoundedCornerShape(26.dp))
+                    .widthIn(max = 540.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_vault_hero_1797013114847),
-                    contentDescription = "VaultLedger encrypted finance banner",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                // Hero Vault Banner
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0x330B1220),
-                                    Color(0xCC0B1220)
-                                )
-                            )
-                        )
-                )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
                         .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .height(212.dp)
+                        .clip(RoundedCornerShape(24.dp))
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.ic_vaultledger_mark_1797013113299),
-                        contentDescription = "VaultLedger Emblem",
+                        painter = painterResource(id = R.drawable.img_vault_hero_1797013114847),
+                        contentDescription = "VaultLedger Obsidian Financial Security Vault",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                        modifier = Modifier.fillMaxSize()
                     )
-                    Column(modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color(0x550B1220),
+                                        Color(0xE00B1220)
+                                    )
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SecurityPill(
+                            label = "AES-256-GCM Zero-Knowledge",
+                            icon = Icons.Filled.Security,
+                            tint = Color(0xFF34D399)
+                        )
                         Text(
                             text = "VaultLedger",
-                            style = MaterialTheme.typography.headlineMedium,
+                            style = MaterialTheme.typography.headlineLarge,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Zero-Knowledge Expense & Lending Vault",
+                            text = "Encrypted personal finance, on-device receipt OCR, and shared lending ledgers.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFA7F3D0),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            color = Color(0xFFCBD5E1)
                         )
                     }
                 }
-            }
 
-            // Feature highlights
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(VaultSpacing.CardPadding),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    AuthFeatureRow(
-                        icon = Icons.Filled.AutoAwesome,
-                        title = "AI Receipt Scanning & Budget Alerts",
-                        subtitle = "Snap receipts for instant item extraction and real-time budget cap notifications."
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Filled.Group,
-                        title = "Friend Lending & Settlement Reminders",
-                        subtitle = "Track exact lend counts on shared dashboards with automatic reconciliation alerts."
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Filled.Lock,
-                        title = "AES-256-GCM Encryption + Cloud Sync",
-                        subtitle = "Financial records are encrypted on-device before syncing to your cloud backup."
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Filled.VerifiedUser,
-                        title = "Biometric Lock & 2FA Protection",
-                        subtitle = "Fingerprint/face unlock plus TOTP two-factor verification for sensitive actions."
-                    )
+                // Google Sign-In Card
+                VaultCard(accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) {
+                    Column(
+                        modifier = Modifier.padding(VaultSpacing.CardPaddingHero),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VerifiedUser,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Secure Sign-In",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Text(
+                            text = "Continue with your verified Google account to access your end-to-end encrypted vault. Your encryption keys remain isolated to your account on this device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (!infoMessage.isNullOrBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = infoMessage,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier
+                                        .padding(12.dp)
+                                        .testTag("auth_info_message")
+                                )
+                            }
+                        }
+
+                        if (!errorMessage.isNullOrBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = errorMessage,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier
+                                        .padding(12.dp)
+                                        .testTag("auth_error_message")
+                                )
+                            }
+                        }
+
+                        if (isSigningIn) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp)
+                                    .testTag("auth_loading_indicator"),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Signing in with Google...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        } else {
+                            VaultPrimaryButton(
+                                text = "Continue with Google",
+                                icon = Icons.Filled.AccountCircle,
+                                onClick = {
+                                    onClearMessages()
+                                    onContinueWithGoogle()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("google_sign_in_button")
+                            )
+                        }
+                    }
                 }
-            }
 
-            if (!errorMessage.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(14.dp)
-                    )
+                // Security Highlights
+                VaultCard {
+                    Column(
+                        modifier = Modifier.padding(VaultSpacing.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        AuthFeatureRow(
+                            icon = Icons.Filled.Lock,
+                            title = "End-to-End Encrypted Cloud Vault",
+                            subtitle = "Amounts, merchants & notes are encrypted with AES-256-GCM before leaving your device."
+                        )
+                        AuthFeatureRow(
+                            icon = Icons.Filled.DocumentScanner,
+                            title = "Private On-Device Receipt OCR",
+                            subtitle = "Extract merchant, date & total offline via ML Kit with AES-256 encrypted local receipt storage."
+                        )
+                        AuthFeatureRow(
+                            icon = Icons.Filled.Fingerprint,
+                            title = "Biometric Lock & TOTP 2FA",
+                            subtitle = "Protect your vault with biometric app lock and local 6-digit TOTP codes for sensitive actions."
+                        )
+                        AuthFeatureRow(
+                            icon = Icons.Filled.Group,
+                            title = "Shared Lending & Private Contacts",
+                            subtitle = "Track shared lending balances with friends and keep private contacts end-to-end encrypted."
+                        )
+                    }
                 }
-            }
 
-            Button(
-                onClick = onGoogleSignInClick,
-                enabled = !isSigningIn,
-                shape = RoundedCornerShape(16.dp),
-                contentPadding = VaultSpacing.ButtonContentPadding,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 54.dp)
-                    .testTag("google_sign_in_button")
-            ) {
-                if (isSigningIn) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Connecting to Vault...",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Filled.CloudDone,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Continue with Google OAuth",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Spacer(modifier = Modifier.height(12.dp))
             }
-
-            Text(
-                text = "Your Google account authenticates your encrypted cloud backup and friend sharing invites.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 6.dp)
-            )
         }
     }
 }
@@ -258,19 +291,20 @@ private fun AuthFeatureRow(
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
-            contentAlignment = Alignment.Center
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+            modifier = Modifier.size(38.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
         Column(
             modifier = Modifier.weight(1f),
@@ -279,92 +313,15 @@ private fun AuthFeatureRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-    }
-}
-
-@Composable
-fun BiometricLockScreen(
-    displayName: String,
-    errorMessage: String?,
-    onUnlockClick: () -> Unit,
-    onSignOutClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .systemBarsPadding(),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 420.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(80.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Fingerprint,
-                    contentDescription = "Biometric Vault Lock",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(44.dp)
-                )
-            }
-            Text(
-                text = "VaultLedger Locked",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = "Verify your biometrics or device PIN to decrypt $displayName's financial vault.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            if (!errorMessage.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(12.dp),
-                        textAlign = TextAlign.Center
-                    )
-                }
-            }
-            VaultPrimaryButton(
-                text = "Unlock with Biometrics",
-                icon = Icons.Filled.Fingerprint,
-                onClick = onUnlockClick,
-                minHeight = VaultSpacing.PrimaryCtaMinHeight,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("biometric_unlock_button")
-            )
-            TextButton(onClick = onSignOutClick) {
-                Text("Switch Account", maxLines = 1, softWrap = false)
-            }
         }
     }
 }

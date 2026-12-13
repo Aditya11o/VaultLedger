@@ -16,3 +16,12 @@
 local.properties
 .env
 debug.keystore
+debug.keystore.base64
+app/google-services.json
+google-services.json
+.local-backups/
+.local-signing/
+*.jks
+public/assets/aistudio/google-services*.json
+*-debug.log
+

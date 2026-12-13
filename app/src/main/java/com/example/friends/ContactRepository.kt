@@ -1,10 +1,10 @@
 package com.example.friends
 
 import android.content.Context
-import com.example.R
 import com.example.data.VaultSyncException
 import com.example.firebase.FirestoreErrorHandler
 import com.example.firebase.FirestoreOperation
+import com.example.firebase.FirestoreProvider
 import com.example.firebase.SyncRetryPolicy
 import com.example.firebase.SyncSnapshot
 import com.example.firebase.SyncStreamEvent
@@ -84,8 +84,7 @@ class ContactRepository(
     private val retryPolicy: SyncRetryPolicy = SyncRetryPolicy()
 ) : ContactDataSource {
 
-    private val databaseId: String = context.getString(R.string.firestore_database_id)
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(databaseId)
+    private val db: FirebaseFirestore = FirestoreProvider.getInstance(context)
     private val contactEncryption = ContactEncryptionHelper(cryptoManager)
 
     private fun friendsCol(uid: String) = db.collection("users").document(uid).collection("friends")
@@ -268,28 +267,37 @@ class ContactRepository(
         contactId: String
     ): Result<Unit> = runContactOperation("users/$uid/friends/$contactId") {
         val docRef = friendsCol(uid).document(contactId)
-        val snap = docRef.get().await()
-        if (!snap.exists()) return@runContactOperation Unit
-        val existing = snap.toRawFriendDocument()
-        require(existing.contactType == ContactType.MANUAL_CONTACT) {
-            "Use Remove Friend to remove a registered friend connection."
-        }
+        db.runTransaction { tx ->
+            val snap = tx.get(docRef)
+            if (!snap.exists()) return@runTransaction null
+            val existing = snap.toRawFriendDocument()
+            require(existing.contactType == ContactType.MANUAL_CONTACT) {
+                "Use Remove Friend to remove a registered friend connection."
+            }
 
-        val batch = db.batch()
-        batch.delete(docRef)
-        existing.activeInviteToken?.takeIf { SmsInvitationHelper.isValidOpaqueToken(it) }?.let { token ->
-            batch.update(
-                inviteTokensCol().document(token),
-                mapOf(
-                    "status" to InviteTokenStatus.REVOKED.wireValue,
-                    "updatedAtMs" to System.currentTimeMillis()
-                )
-            )
-        }
-        runCatching { batch.commit().await() }.getOrElse {
-            // If old token doc was already deleted/expired, still delete the contact cleanly
-            docRef.delete().await()
-        }
+            val token = existing.activeInviteToken?.takeIf { SmsInvitationHelper.isValidOpaqueToken(it) }
+            val tokenRef = token?.let { inviteTokensCol().document(it) }
+            val tokenSnap = tokenRef?.let { tx.get(it) }
+
+            if (tokenRef != null && tokenSnap != null && tokenSnap.exists()) {
+                val tokenOwner = tokenSnap.getString("ownerUid")
+                val tokenStatus = InviteTokenStatus.fromWire(tokenSnap.getString("status"))
+                if (tokenOwner == uid && tokenStatus == InviteTokenStatus.ACTIVE) {
+                    val now = System.currentTimeMillis()
+                    val prevUpdated = tokenSnap.getLong("updatedAtMs") ?: now
+                    tx.update(
+                        tokenRef,
+                        mapOf(
+                            "status" to InviteTokenStatus.REVOKED.wireValue,
+                            "updatedAtMs" to maxOf(now, prevUpdated + 1L)
+                        )
+                    )
+                }
+            }
+
+            tx.delete(docRef)
+            null
+        }.await()
         Unit
     }
 

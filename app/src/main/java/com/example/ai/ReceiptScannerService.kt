@@ -3,182 +3,149 @@ package com.example.ai
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
-import android.util.Log
 import com.example.data.ScannedReceiptResult
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.GenerativeBackend
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
+import com.example.security.EncryptedReceiptImageStore
+import com.example.security.VaultCryptoManager
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Locale
-import kotlin.math.roundToLong
+import java.io.ByteArrayOutputStream
+import kotlin.math.max
 
-class ReceiptScannerService(private val context: Context) {
-
-    companion object {
-        private const val TAG = "VaultReceiptScanner"
-        private const val MAX_IMAGE_DIMENSION = 1024
-        private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-        private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-    }
-
-    private val receiptSchema = Schema.obj(
-        properties = mapOf(
-            "merchant" to Schema.string("Store or merchant name shown on the receipt"),
-            "totalAmount" to Schema.double("Final total amount paid as a decimal number"),
-            "dateIso" to Schema.string("Receipt purchase date in YYYY-MM-DD format, or empty string if unclear"),
-            "suggestedCategory" to Schema.string("Best matching spending category name from the provided list"),
-            "paymentMethod" to Schema.string("Payment method such as Card, Cash, Apple Pay, Google Pay, or UPI"),
-            "notes" to Schema.string("Brief 1-sentence summary of the purchase"),
-            "lineItems" to Schema.array(
-                items = Schema.string("Concise line item description with price"),
-                description = "Up to 8 key line items parsed from the receipt"
-            )
-        )
-    )
+/**
+ * Spark-only, 100% on-device receipt OCR service powered by Google ML Kit Text Recognition.
+ *
+ * - Runs completely offline on-device (zero cloud AI calls, zero Firebase AI / Blaze dependencies).
+ * - Encrypts a local receipt copy with AES-256-GCM via [EncryptedReceiptImageStore] when a user
+ *   vault key is unlocked, and never uploads receipt images to Cloud Storage.
+ * - Immediately overwrites and deletes temporary plaintext camera capture files in `finally`.
+ * - Never logs raw OCR text, merchant names, amounts, or personal financial data.
+ */
+class ReceiptScannerService(
+    private val context: Context,
+    cryptoManager: VaultCryptoManager = VaultCryptoManager(context.applicationContext)
+) {
+    private val encryptedStore = EncryptedReceiptImageStore(context.applicationContext, cryptoManager)
 
     suspend fun scanReceipt(
+        uid: String,
         imageUri: Uri,
         availableCategoryNames: List<String>,
-        currencyCode: String = "USD"
-    ): Result<ScannedReceiptResult> = withContext(Dispatchers.IO) {
-        runCatching {
-            val bitmap = decodeScaledBitmap(imageUri)
-                ?: error("Could not read the selected receipt image.")
-
-            val categoriesList = availableCategoryNames.ifEmpty {
-                listOf("Dining & Coffee", "Groceries", "Transport", "Bills & Utilities", "Health & Wellness", "Shopping")
-            }.joinToString(", ")
-
-            val promptText = """
-                Analyze this receipt image and extract accurate expense details.
-                Choose suggestedCategory from this exact list when possible: $categoriesList.
-                Return the final total amount paid (including tax/tip) as totalAmount.
-                If a field is unreadable, provide a sensible concise fallback.
-            """.trimIndent()
-
-            val responseText = try {
-                callModel(
-                    modelName = PRIMARY_MODEL,
-                    thinkingLevel = ThinkingLevel.LOW,
-                    bitmap = bitmap,
-                    promptText = promptText,
-                    timeoutMs = 28_000L
+        currencyCode: String
+    ): Result<ScannedReceiptResult> = withContext(Dispatchers.Default) {
+        var bitmap: Bitmap? = null
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        try {
+            bitmap = decodeOrientedReceiptBitmap(imageUri)
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException("Unable to read receipt image. Please try another photo or enter details manually.")
                 )
-            } catch (primaryErr: Exception) {
-                Log.w(TAG, "Primary model $PRIMARY_MODEL failed, falling back to $FALLBACK_MODEL", primaryErr)
-                callModel(
-                    modelName = FALLBACK_MODEL,
-                    thinkingLevel = ThinkingLevel.MINIMAL,
-                    bitmap = bitmap,
-                    promptText = promptText,
-                    timeoutMs = 22_000L
+
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            val recognized = recognizer.process(inputImage).await()
+            val rawText = recognized.text.orEmpty()
+
+            if (rawText.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("No readable text found on this receipt. You can still enter the expense manually.")
                 )
             }
 
-            parseReceiptJson(responseText, currencyCode)
-        }
-    }
+            val parsed = ReceiptOcrParser.parse(
+                rawText = rawText,
+                availableCategoryNames = availableCategoryNames,
+                fallbackCurrencyCode = currencyCode
+            )
 
-    private suspend fun callModel(
-        modelName: String,
-        thinkingLevel: ThinkingLevel,
-        bitmap: Bitmap,
-        promptText: String,
-        timeoutMs: Long
-    ): String = withTimeout(timeoutMs) {
-        val model = Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                responseMimeType = "application/json"
-                responseSchema = receiptSchema
-                maxOutputTokens = 4096
-                this.thinkingConfig = thinkingConfig {
-                    this.thinkingLevel = thinkingLevel
+            // Encrypt compressed receipt copy strictly on-device with user's AES-256-GCM key.
+            val encryptedReceiptId = runCatching {
+                val baos = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+                val jpegBytes = baos.toByteArray()
+                try {
+                    encryptedStore.saveEncryptedReceipt(uid, jpegBytes)
+                } finally {
+                    jpegBytes.fill(0)
                 }
-            }
-        )
-        val inputContent = content {
-            image(bitmap)
-            text(promptText)
+            }.getOrNull()
+
+            Result.success(
+                parsed.copy(encryptedReceiptId = encryptedReceiptId)
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(
+                IllegalStateException(
+                    "On-device receipt scan failed. You can still enter the expense manually.",
+                    e
+                )
+            )
+        } finally {
+            runCatching { recognizer.close() }
+            runCatching { bitmap?.recycle() }
+            // Always remove temporary plaintext camera capture file immediately after processing.
+            encryptedStore.cleanupTempCaptureUri(imageUri)
         }
-        val response = model.generateContent(inputContent)
-        response.text?.takeIf { it.isNotBlank() }
-            ?: error("Receipt analysis returned an empty response.")
     }
 
-    private fun parseReceiptJson(rawJson: String, currencyCode: String): ScannedReceiptResult {
-        val cleaned = rawJson.trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-        val obj = JSONObject(cleaned)
-
-        val merchant = obj.optString("merchant", "Receipt Purchase").trim().ifBlank { "Receipt Purchase" }
-        val rawAmountStr = obj.opt("totalAmount")?.toString().orEmpty()
-        val totalCents = com.example.data.LedgerFormatting.parseAmountToMinorUnits(
-            rawInput = rawAmountStr,
-            currencyCode = currencyCode,
-            allowZero = true
-        ) ?: 0L
-        val dateIso = obj.optString("dateIso", "").trim()
-        val dateMs = parseIsoDateOrNow(dateIso)
-        val suggestedCategory = obj.optString("suggestedCategory", "Dining & Coffee").trim()
-        val paymentMethod = obj.optString("paymentMethod", "Card").trim().ifBlank { "Card" }
-        val notes = obj.optString("notes", "").trim()
-
-        val itemsArray = obj.optJSONArray("lineItems")
-        val items = buildList {
-            if (itemsArray != null) {
-                for (i in 0 until itemsArray.length()) {
-                    val item = itemsArray.optString(i).trim()
-                    if (item.isNotBlank()) add(item)
-                }
-            }
-        }
-
-        return ScannedReceiptResult(
-            merchant = merchant,
-            totalAmountCents = totalCents,
-            dateMs = dateMs,
-            suggestedCategoryName = suggestedCategory,
-            paymentMethod = paymentMethod,
-            notes = notes,
-            lineItems = items
-        )
+    fun cleanupTempCaptureUri(imageUri: Uri?) {
+        encryptedStore.cleanupTempCaptureUri(imageUri)
     }
 
-    private fun parseIsoDateOrNow(dateIso: String): Long {
-        if (dateIso.isBlank()) return System.currentTimeMillis()
-        return runCatching {
-            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            sdf.parse(dateIso)?.time ?: System.currentTimeMillis()
-        }.getOrDefault(System.currentTimeMillis())
-    }
-
-    private fun decodeScaledBitmap(uri: Uri): Bitmap? {
+    private fun decodeOrientedReceiptBitmap(uri: Uri): Bitmap? {
+        val resolver = context.contentResolver
         val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        resolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, boundsOpts)
         }
-        val maxSide = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return null
+
+        val maxDim = max(boundsOpts.outWidth, boundsOpts.outHeight)
         var sampleSize = 1
-        while (maxSide / sampleSize > MAX_IMAGE_DIMENSION) {
+        while (maxDim / sampleSize > MAX_RECEIPT_DIMENSION_PX) {
             sampleSize *= 2
         }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        return context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
+        val decoded = resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+
+        val rotationDegrees = readExifRotationDegrees(uri)
+        if (rotationDegrees == 0) return decoded
+
+        val matrix = Matrix().apply { postRotate(rotationDegrees.toFloat()) }
+        val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (rotated !== decoded) {
+            decoded.recycle()
+        }
+        return rotated
+    }
+
+    private fun readExifRotationDegrees(uri: Uri): Int = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val exif = ExifInterface(stream)
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
+        } ?: 0
+    }.getOrDefault(0)
+
+    companion object {
+        private const val MAX_RECEIPT_DIMENSION_PX = 1600
     }
 }

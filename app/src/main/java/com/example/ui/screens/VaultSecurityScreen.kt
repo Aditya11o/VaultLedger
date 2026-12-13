@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -105,6 +106,10 @@ fun VaultSecurityScreen(
     onDismissRecoveryKey: () -> Unit,
     onImportRecoveryKey: (String) -> Unit,
     onRequestNotificationPermission: () -> Unit,
+    onToggleBackgroundReminders: (Boolean) -> Unit = {},
+    onSetReminderIntervalHours: (Int) -> Unit = {},
+    onCheckRemindersNow: () -> Unit = {},
+    onSaveDefaultUpiId: (String) -> Unit = {},
     onRequestSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -161,7 +166,7 @@ fun VaultSecurityScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = state.email.ifBlank { "Google OAuth Authenticated" },
+                                text = state.email.ifBlank { "Verified Google Account" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -459,16 +464,60 @@ fun VaultSecurityScreen(
             }
         }
 
-        // Notifications Permission & Sign Out
+        // Background Periodic Payment Reminders (WorkManager)
         item {
             VaultCard {
                 Column(
                     modifier = Modifier.padding(VaultSpacing.CardPadding),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Notifications,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Background Payment Reminders",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (state.backgroundRemindersEnabled) {
+                                        "Auto-checks unpaid split bills every ${state.backgroundReminderIntervalHours}h even when app is closed. Stops once marked Paid."
+                                    } else {
+                                        "Paused. Enable to receive payment due reminders while the app is closed."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = state.backgroundRemindersEnabled,
+                            onCheckedChange = onToggleBackgroundReminders,
+                            modifier = Modifier.testTag("background_reminders_switch")
+                        )
+                    }
+
                     if (!notificationsEnabled) {
-                        VaultOutlinedButton(
-                            text = "Enable Budget Alerts",
+                        VaultPrimaryButton(
+                            text = "Allow Notifications for Reminders",
                             icon = Icons.Filled.Notifications,
                             onClick = onRequestNotificationPermission,
                             modifier = Modifier
@@ -477,6 +526,88 @@ fun VaultSecurityScreen(
                         )
                     }
 
+                    if (state.backgroundRemindersEnabled) {
+                        Text(
+                            text = "Check Frequency",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(6 to "Every 6h", 12 to "Every 12h", 24 to "Daily (24h)").forEach { (hours, label) ->
+                                FilterChip(
+                                    selected = state.backgroundReminderIntervalHours == hours,
+                                    onClick = { onSetReminderIntervalHours(hours) },
+                                    label = { Text(label, maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.testTag("reminder_interval_${hours}h")
+                                )
+                            }
+                        }
+
+                        VaultOutlinedButton(
+                            text = "Check Due Reminders Now",
+                            icon = Icons.Filled.Notifications,
+                            onClick = onCheckRemindersNow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("check_reminders_now_button")
+                        )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    var upiDraft by remember(state.defaultUpiId) { mutableStateOf(state.defaultUpiId) }
+                    val cleanUpiDraft = com.example.splits.UpiPaymentHelper.normalizeUpiId(upiDraft)
+                    val isUpiDraftValid = cleanUpiDraft.isEmpty() ||
+                        com.example.splits.UpiPaymentHelper.isValidUpiId(cleanUpiDraft)
+
+                    Text(
+                        text = "Your Default UPI ID (for Split Payments)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Automatically pre-filled when you split an expense so friends can pay your exact share via GPay, PhonePe, or Paytm.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = upiDraft,
+                        onValueChange = { upiDraft = it.take(80) },
+                        label = { Text("UPI ID (optional)") },
+                        placeholder = { Text("e.g. yourname@okicici") },
+                        singleLine = true,
+                        isError = !isUpiDraftValid,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("default_upi_id_input")
+                    )
+                    VaultOutlinedButton(
+                        text = if (cleanUpiDraft.isEmpty() && state.defaultUpiId.isNotEmpty()) {
+                            "Clear Saved UPI ID"
+                        } else {
+                            "Save Default UPI ID"
+                        },
+                        enabled = isUpiDraftValid && cleanUpiDraft != state.defaultUpiId,
+                        onClick = { onSaveDefaultUpiId(cleanUpiDraft) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_default_upi_button")
+                    )
+                }
+            }
+        }
+
+        // Sign Out
+        item {
+            VaultCard {
+                Column(
+                    modifier = Modifier.padding(VaultSpacing.CardPadding),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     VaultPrimaryButton(
                         text = "Sign Out",
                         icon = Icons.AutoMirrored.Filled.Logout,

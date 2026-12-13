@@ -35,9 +35,40 @@ interface FriendDiscoveryDataSource {
         excludeUid: String
     ): Result<List<PublicUserProfile>>
 
-    suspend fun searchByVerifiedPhone(
-        e164Phone: String
-    ): PhoneLookupResult
+    suspend fun searchByEmail(
+        rawEmail: String,
+        excludeUid: String
+    ): Result<List<PublicUserProfile>> = Result.success(emptyList())
+
+    suspend fun ensureDirectoryProfileInitialized(
+        uid: String,
+        displayName: String,
+        email: String
+    ): Result<PublicUserProfile?> = Result.success(null)
+
+    suspend fun checkUsernameAvailability(
+        rawUsername: String
+    ): Result<Boolean> = Result.failure(UnsupportedOperationException("Username lookup not supported by this data source."))
+
+    suspend fun claimOrRenameUsername(
+        uid: String,
+        displayName: String,
+        rawUsername: String,
+        discoverabilityEnabled: Boolean
+    ): Result<PublicUserProfile> = Result.failure(UnsupportedOperationException("Username management not supported by this data source."))
+
+    suspend fun releaseUsername(
+        uid: String
+    ): Result<PublicUserProfile> = Result.failure(UnsupportedOperationException("Username release not supported by this data source."))
+
+    suspend fun searchByUsername(
+        rawUsername: String,
+        excludeUid: String
+    ): Result<PublicUserProfile?> = Result.success(null)
+
+    suspend fun cleanupAccountDirectoryAndUsername(
+        uid: String
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Directory cleanup not supported by this data source."))
 }
 
 /**

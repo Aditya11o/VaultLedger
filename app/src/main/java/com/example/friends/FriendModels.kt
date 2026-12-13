@@ -55,14 +55,31 @@ enum class RelationshipStatus {
 
 enum class FriendsHubSection {
     FRIENDS,
+    SPLITS,
     REQUESTS,
     CONTACTS,
     LENDING
 }
 
 /**
- * Minimal opt-in public discovery profile stored in `/user_directory/{uid}`.
- * Contains zero email addresses, zero raw phone numbers, and zero financial records.
+ * Helper for normalizing and validating email queries used for registered user search.
+ */
+object EmailSearchHelper {
+    private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+
+    fun normalizeEmail(raw: String?): String =
+        raw?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+
+    fun isValidEmail(raw: String?): Boolean {
+        val normalized = normalizeEmail(raw)
+        return normalized.length in 5..120 && EMAIL_REGEX.matches(normalized)
+    }
+}
+
+/**
+ * Opt-in public discovery profile stored in `/user_directory/{uid}`.
+ * Supports searching registered VaultLedger users by Display Name, Email ID, or @Username
+ * while containing zero raw phone numbers and zero financial records.
  */
 data class PublicUserProfile(
     val uid: String = "",
@@ -71,7 +88,10 @@ data class PublicUserProfile(
     val discoverabilityEnabled: Boolean = false,
     val phoneDiscoverabilityEnabled: Boolean = false,
     val phoneVerified: Boolean = false,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val username: String? = null,
+    val email: String = "",
+    val normalizedEmail: String = ""
 )
 
 /**
@@ -129,14 +149,6 @@ data class AccountLinkToken(
     val updatedAtMs: Long = 0L
 ) {
     fun isExpiredAt(nowMs: Long): Boolean = status == InviteTokenStatus.EXPIRED || nowMs >= expiresAtMs
-}
-
-sealed interface PhoneLookupResult {
-    data class Found(val profile: PublicUserProfile) : PhoneLookupResult
-    data object NotFound : PhoneLookupResult
-    data class RateLimited(val retryAfterSeconds: Long, val message: String) : PhoneLookupResult
-    data class BackendUnavailable(val message: String) : PhoneLookupResult
-    data class Error(val message: String) : PhoneLookupResult
 }
 
 data class SmsInviteDraft(

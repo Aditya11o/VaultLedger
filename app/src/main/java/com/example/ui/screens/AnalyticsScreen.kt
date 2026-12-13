@@ -24,16 +24,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.IosShare
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +66,7 @@ import com.example.data.DailySpendPoint
 import com.example.data.DefaultCategories
 import com.example.data.LedgerFormatting
 import com.example.data.SpendingCategory
+import com.example.data.StatementExportFormat
 import com.example.ui.VaultUiState
 import com.example.ui.components.FittedAmountText
 import com.example.ui.components.VaultCard
@@ -72,7 +85,7 @@ fun AnalyticsScreen(
     state: VaultUiState,
     onPreviousMonth: () -> Unit,
     onNextMonth: () -> Unit,
-    onExportReport: () -> Unit,
+    onExportReport: (StatementExportFormat) -> Unit,
     onAddCategory: () -> Unit,
     onEditCategory: (SpendingCategory) -> Unit,
     onDeleteCategory: (SpendingCategory) -> Unit,
@@ -85,6 +98,7 @@ fun AnalyticsScreen(
 
     val summary = state.monthlyAnalytics
     val currency = state.profile?.currencyCode ?: "USD"
+    var showExportDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -201,7 +215,7 @@ fun AnalyticsScreen(
                             VaultOutlinedButton(
                                 text = "Export",
                                 icon = Icons.Filled.IosShare,
-                                onClick = onExportReport,
+                                onClick = { showExportDialog = true },
                                 minHeight = 42.dp,
                                 modifier = Modifier.testTag("export_monthly_report_button")
                             )
@@ -428,6 +442,77 @@ fun AnalyticsScreen(
         }
 
         item { Spacer(modifier = Modifier.height(VaultSpacing.BottomClearance)) }
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = {
+                Text(
+                    text = "Export ${LedgerFormatting.formatMonthLabel(summary.monthKey)}",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Choose a monthly statement format to generate and share privately from your device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    StatementExportFormat.entries.forEach { format ->
+                        val icon = when (format) {
+                            StatementExportFormat.PDF -> Icons.Filled.PictureAsPdf
+                            StatementExportFormat.CSV -> Icons.Filled.TableChart
+                            StatementExportFormat.TEXT -> Icons.Filled.Description
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showExportDialog = false
+                                    onExportReport(format)
+                                }
+                                .testTag("export_format_${format.name.lowercase()}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = format.label,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = format.label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = format.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
+            }
+        )
     }
 }
 

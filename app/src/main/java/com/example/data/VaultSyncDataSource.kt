@@ -83,6 +83,17 @@ interface VaultSyncDataSource {
         receiptItems: List<String>
     ): Result<String>
 
+    suspend fun updateExpense(
+        uid: String,
+        existing: ExpenseItem,
+        categoryId: String,
+        merchant: String,
+        amountCents: Long,
+        note: String,
+        paymentMethod: String,
+        occurredAtMs: Long
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Editing expenses is not supported by this data source."))
+
     suspend fun deleteExpense(uid: String, expenseId: String): Result<Unit>
 
     suspend fun createSharedLedger(
@@ -121,6 +132,33 @@ interface VaultSyncDataSource {
     ): Result<Unit>
 
     suspend fun archiveLedger(ledger: SharedLendingLedger): Result<Unit>
+
+    suspend fun reverseLendingEntry(
+        ledger: SharedLendingLedger,
+        originalEntryId: String,
+        actorUid: String,
+        actorName: String,
+        note: String = ""
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Reversals are not supported by this data source."))
+
+    suspend fun removeMemberFromLedger(
+        ledgerId: String,
+        targetUid: String,
+        rotateInvite: Boolean = true
+    ): Result<String?> = Result.failure(UnsupportedOperationException("Member removal is not supported by this data source."))
+
+    suspend fun rotateLedgerInvite(
+        ledgerId: String
+    ): Result<String> = Result.failure(UnsupportedOperationException("Invite rotation is not supported by this data source."))
+
+    suspend fun leaveSharedLedger(
+        ledgerId: String,
+        memberUid: String
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Leaving a ledger is not supported by this data source."))
+
+    suspend fun deleteEmptyLedger(
+        ledgerId: String
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Empty ledger deletion is not supported by this data source."))
 
     companion object {
         const val DEFAULT_EXPENSE_PAGE_SIZE = 50

@@ -1,10 +1,10 @@
 package com.example.data
 
 import android.content.Context
-import com.example.R
 import com.example.firebase.AuthAndAppCheckReadiness
 import com.example.firebase.FirestoreErrorHandler
 import com.example.firebase.FirestoreOperation
+import com.example.firebase.FirestoreProvider
 import com.example.firebase.SyncRetryPolicy
 import com.example.firebase.SyncSnapshot
 import com.example.firebase.SyncStreamEvent
@@ -13,6 +13,7 @@ import com.example.firebase.resilientSyncFlow
 import com.example.security.DecryptedExpensePayload
 import com.example.security.VaultCryptoManager
 import com.example.security.VaultKeyLockedException
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FieldValue
@@ -78,8 +79,7 @@ class VaultRepository(
     private val cryptoManager: VaultCryptoManager,
     private val retryPolicy: SyncRetryPolicy = SyncRetryPolicy()
 ) : VaultSyncDataSource {
-    private val databaseId: String = context.getString(R.string.firestore_database_id)
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(databaseId)
+    private val db: FirebaseFirestore = FirestoreProvider.getInstance(context)
     private val random = SecureRandom()
 
     /**
@@ -93,7 +93,13 @@ class VaultRepository(
     private fun expensesCol(uid: String) = userDoc(uid).collection("expenses")
     private fun sharedLedgersCol() = db.collection("shared_ledgers")
     private fun ledgerEntriesCol(ledgerId: String) = sharedLedgersCol().document(ledgerId).collection("entries")
+    private fun ledgerReversalsCol(ledgerId: String) = sharedLedgersCol().document(ledgerId).collection("reversals")
     private fun ledgerInvitesCol() = db.collection("ledger_invites")
+
+    private fun resolveAuthEmail(fallbackEmail: String): String {
+        val tokenEmail = runCatching { FirebaseAuth.getInstance().currentUser?.email }.getOrNull()
+        return tokenEmail?.trim()?.takeIf { it.isNotBlank() } ?: fallbackEmail.trim()
+    }
 
     private inline fun <T> runVaultOperation(
         operation: FirestoreOperation,
@@ -123,8 +129,7 @@ class VaultRepository(
     ): AuthAndAppCheckReadiness = ensureAuthAndAppCheckReady(
         expectedUid = expectedUid,
         forceRefreshIdToken = forceRefreshToken,
-        forceRefreshAppCheck = forceRefreshToken,
-        timeoutMs = 2_500L
+        forceRefreshAppCheck = forceRefreshToken
     )
 
     private suspend fun recoverAuthSessionOnce(expectedUid: String): Boolean {
@@ -148,12 +153,15 @@ class VaultRepository(
             snap.toUserProfile(uid)
         } else {
             val fingerprint = cryptoManager.getKeyFingerprint(uid)
+            val resolvedEmail = resolveAuthEmail(email)
+            val detectedCurrency = LedgerFormatting.detectLocalCurrencyCode()
+            val defaultBudget = LedgerFormatting.defaultMonthlyBudgetForCurrency(detectedCurrency)
             val fresh = UserProfile(
                 uid = uid,
                 displayName = displayName.ifBlank { "Vault Member" },
-                email = email,
-                currencyCode = "USD",
-                monthlyBudgetCents = 250_000L,
+                email = resolvedEmail,
+                currencyCode = detectedCurrency,
+                monthlyBudgetCents = defaultBudget,
                 budgetAlertThresholdPct = 80,
                 e2eeEnabled = true,
                 e2eeKeyFingerprint = fingerprint,
@@ -570,8 +578,13 @@ class VaultRepository(
         runVaultOperation(FirestoreOperation.WRITE, "users/${profile.uid}") {
             val now = System.currentTimeMillis()
             val localFingerprint = cryptoManager.getKeyFingerprint(profile.uid)
+            val resolvedEmail = resolveAuthEmail(profile.email)
+            val safeCreatedAt = if (profile.createdAtMs > 0L) profile.createdAtMs else now
             val updated = profile.copy(
-                updatedAtMs = maxOf(now, profile.createdAtMs),
+                email = resolvedEmail,
+                e2eeEnabled = true,
+                createdAtMs = safeCreatedAt,
+                updatedAtMs = maxOf(now, safeCreatedAt, profile.updatedAtMs),
                 e2eeKeyFingerprint = localFingerprint.ifBlank { profile.e2eeKeyFingerprint }
             )
             userDoc(profile.uid).set(updated.toFirestoreMap()).await()
@@ -635,6 +648,63 @@ class VaultRepository(
         id
     }
 
+    override suspend fun updateExpense(
+        uid: String,
+        existing: ExpenseItem,
+        categoryId: String,
+        merchant: String,
+        amountCents: Long,
+        note: String,
+        paymentMethod: String,
+        occurredAtMs: Long
+    ): Result<Unit> = runVaultOperation(FirestoreOperation.WRITE, "users/$uid/expenses/${existing.id}") {
+        require(existing.id.isNotBlank()) { "Expense ID is required." }
+        require(!existing.decryptionError) { "Unlock your vault key before editing this expense." }
+        require(merchant.isNotBlank()) { "Merchant name is required." }
+        require(amountCents > 0L) { "Amount must be greater than zero." }
+        val now = System.currentTimeMillis()
+        val createdAtMs = if (existing.createdAtMs > 0L) existing.createdAtMs else now
+        val updatedAtMs = maxOf(now, createdAtMs, existing.updatedAtMs)
+        val monthKey = LedgerFormatting.monthKeyFromMillis(occurredAtMs)
+        val encrypted = cryptoManager.encryptExpense(
+            uid = uid,
+            payload = DecryptedExpensePayload(
+                merchant = merchant.trim(),
+                amountCents = amountCents,
+                note = note.trim(),
+                paymentMethod = paymentMethod.trim().ifBlank { "Card" },
+                receiptItems = existing.receiptItems
+            )
+        )
+        val payloadMap = mapOf(
+            "categoryId" to categoryId,
+            "monthKey" to monthKey,
+            "occurredAtMs" to occurredAtMs,
+            "encryptedPayload" to encrypted,
+            "encryptionVersion" to 1,
+            "receiptScanned" to existing.receiptScanned,
+            "createdAtMs" to createdAtMs,
+            "updatedAtMs" to updatedAtMs
+        )
+        expensesCol(uid).document(existing.id).set(payloadMap).await()
+        cachedPaginatedRawByUid[uid]?.let { cache ->
+            synchronized(cache) {
+                if (cache.containsKey(existing.id)) {
+                    cache[existing.id] = RawEncryptedExpense(
+                        id = existing.id,
+                        categoryId = categoryId,
+                        monthKey = monthKey,
+                        occurredAtMs = occurredAtMs,
+                        encryptedPayload = encrypted,
+                        receiptScanned = existing.receiptScanned,
+                        createdAtMs = createdAtMs,
+                        updatedAtMs = updatedAtMs
+                    )
+                }
+            }
+        }
+    }
+
     override suspend fun deleteExpense(uid: String, expenseId: String): Result<Unit> =
         runVaultOperation(FirestoreOperation.DELETE, "users/$uid/expenses/$expenseId") {
             expensesCol(uid).document(expenseId).delete().await()
@@ -669,9 +739,13 @@ class VaultRepository(
             lendCount = 0,
             borrowCount = 0,
             settledCount = 0,
+            reversalCount = 0,
             totalLentCents = 0L,
             totalBorrowedCents = 0L,
+            netSettlementDeltaCents = 0L,
             netBalanceCents = 0L,
+            entrySeq = 0,
+            lastEntryId = null,
             reminderIntervalDays = safeInterval,
             nextReminderAtMs = nextReminder,
             status = "active",
@@ -683,7 +757,10 @@ class VaultRepository(
             "ledgerId" to ledgerId,
             "ownerUid" to ownerUid,
             "title" to ledger.title,
-            "createdAtMs" to now
+            "status" to "ACTIVE",
+            "expiresAtMs" to (now + DEFAULT_LEDGER_INVITE_TTL_MS),
+            "createdAtMs" to now,
+            "updatedAtMs" to now
         )
 
         val batch = db.batch()
@@ -702,7 +779,7 @@ class VaultRepository(
     /**
      * Joins a shared ledger using a server-authoritative `FieldValue.serverTimestamp()` on
      * `lastJoinedAt` so device clock skew can never trigger `PERMISSION_DENIED` against
-     * `existing().updatedAtMs`.
+     * `existing().updatedAtMs`. Validates active, unexpired invite status before joining.
      */
     override suspend fun joinLedgerByInviteCodeDetailed(
         uid: String,
@@ -710,11 +787,21 @@ class VaultRepository(
         rawCode: String
     ): Result<JoinedLedgerResult> = runVaultOperation(FirestoreOperation.WRITE, "ledger_invites/$rawCode") {
         val code = rawCode.trim().uppercase()
-        require(code.matches(Regex("^VL-[A-Z0-9]{6}$"))) {
-            "Invite code must follow the VL-XXXXXX format."
+        require(INVITE_CODE_REGEX.matches(code)) {
+            "Invite code must follow the VL-XXXXXX format (6 to 12 alphanumeric characters)."
         }
         val inviteSnap = ledgerInvitesCol().document(code).get().await()
-        require(inviteSnap.exists()) { "Invite code not found. Double-check the VL-XXXXXX code." }
+        require(inviteSnap.exists()) { "Invite code not found. Double-check the invite code." }
+
+        val inviteStatus = inviteSnap.getString("status") ?: "ACTIVE"
+        require(inviteStatus == "ACTIVE") {
+            "This invite code has been revoked or rotated. Ask the ledger owner for a new code."
+        }
+        val expiresAtMs = inviteSnap.getLong("expiresAtMs") ?: Long.MAX_VALUE
+        require(System.currentTimeMillis() < expiresAtMs) {
+            "This invite code has expired. Ask the ledger owner to rotate the invite code."
+        }
+
         val ledgerId = inviteSnap.getString("ledgerId")
             ?: error("Invite document is missing ledger reference.")
         val inviteTitle = inviteSnap.getString("title") ?: "Shared Ledger"
@@ -745,9 +832,9 @@ class VaultRepository(
     }
 
     /**
-     * Atomically appends a lending entry and reconciles parent ledger counters and net balance
+     * Atomically appends an immutable lending entry with exact signed `netDeltaCents` and reconciles
+     * parent ledger counters, `netSettlementDeltaCents`, `entrySeq`, `lastEntryId`, and `netBalanceCents`
      * inside a Firestore transaction to prevent concurrent update clobbering.
-     * Uses `tx.update` to preserve optional server-managed metadata such as `lastJoinedAt`.
      */
     override suspend fun recordLendingActivity(
         ledger: SharedLendingLedger,
@@ -759,7 +846,7 @@ class VaultRepository(
     ): Result<Unit> = runVaultOperation(FirestoreOperation.WRITE, "shared_ledgers/${ledger.id}") {
         require(amountCents > 0L) { "Amount must be greater than zero." }
         val ledgerRef = sharedLedgersCol().document(ledger.id)
-        val entryId = "ent_${UUID.randomUUID().toString().take(12)}"
+        val entryId = "ent_${UUID.randomUUID().toString().replace("-", "").take(12)}"
         val entryRef = ledgerEntriesCol(ledger.id).document(entryId)
         val safeActorName = actorName.ifBlank { "Member" }.take(80)
         val safeNote = note.trim().take(240)
@@ -772,12 +859,19 @@ class VaultRepository(
                 "You are not an authorized member of this shared ledger."
             }
             val now = maxOf(System.currentTimeMillis(), currentLedger.updatedAtMs)
+            val netDeltaCents = LendingBalanceEngine.computeNormalNetDeltaCents(
+                ledger = currentLedger,
+                actorUid = actorUid,
+                entryType = entryType,
+                amountCents = amountCents
+            )
             val updatedLedger = LendingBalanceEngine.applyActivity(
                 ledger = currentLedger,
                 actorUid = actorUid,
                 entryType = entryType,
                 amountCents = amountCents,
-                nowMs = now
+                nowMs = now,
+                entryId = entryId
             )
 
             val entryMap = mapOf(
@@ -787,6 +881,7 @@ class VaultRepository(
                 "createdByName" to safeActorName,
                 "entryType" to entryType,
                 "amountCents" to amountCents,
+                "netDeltaCents" to netDeltaCents,
                 "note" to safeNote,
                 "occurredAtMs" to updatedLedger.updatedAtMs,
                 "createdAtMs" to updatedLedger.updatedAtMs
@@ -794,6 +889,238 @@ class VaultRepository(
 
             tx.set(entryRef, entryMap)
             tx.update(ledgerRef, updatedLedger.toActivityUpdateMap())
+            null
+        }.await()
+    }
+
+    /**
+     * Atomically records a single-use, three-way bound reversal entry:
+     * 1. Creates `/shared_ledgers/{ledgerId}/entries/{reversalEntryId}` with `netDeltaCents = -orig.netDeltaCents`
+     * 2. Creates `/shared_ledgers/{ledgerId}/reversals/{originalEntryId}` lock bound to `reversalEntryId`
+     * 3. Updates `/shared_ledgers/{ledgerId}` with inverted aggregates, `reversalCount + 1`, `entrySeq + 1`, and `lastEntryId`
+     */
+    override suspend fun reverseLendingEntry(
+        ledger: SharedLendingLedger,
+        originalEntryId: String,
+        actorUid: String,
+        actorName: String,
+        note: String
+    ): Result<Unit> = runVaultOperation(FirestoreOperation.WRITE, "shared_ledgers/${ledger.id}/reversals/$originalEntryId") {
+        require(originalEntryId.isNotBlank()) { "Original entry ID is required." }
+        val ledgerRef = sharedLedgersCol().document(ledger.id)
+        val origEntryRef = ledgerEntriesCol(ledger.id).document(originalEntryId)
+        val reversalLockRef = ledgerReversalsCol(ledger.id).document(originalEntryId)
+        val reversalEntryId = "rev_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val reversalEntryRef = ledgerEntriesCol(ledger.id).document(reversalEntryId)
+        val safeActorName = actorName.ifBlank { "Member" }.take(80)
+        val safeNote = note.trim().take(240).ifBlank { "Reversal of entry $originalEntryId" }
+
+        db.runTransaction { tx ->
+            val ledgerSnap = tx.get(ledgerRef)
+            val origEntrySnap = tx.get(origEntryRef)
+            val existingLockSnap = tx.get(reversalLockRef)
+
+            require(ledgerSnap.exists()) { "Shared lending dashboard no longer exists." }
+            val currentLedger = ledgerSnap.toSharedLendingLedger()
+            require(!currentLedger.isArchived) { "Archived dashboards are read-only." }
+            require(actorUid in currentLedger.memberUids) {
+                "You are not an authorized member of this shared ledger."
+            }
+            require(origEntrySnap.exists()) { "Original lending entry no longer exists." }
+            require(!existingLockSnap.exists()) { "This lending entry has already been reversed." }
+
+            val origEntry = origEntrySnap.toLendingEntry()
+            val origDelta = LendingBalanceEngine.resolveOriginalNetDeltaCents(
+                ledgerOwnerUid = currentLedger.ownerUid,
+                originalEntry = origEntry
+            )
+            val now = maxOf(System.currentTimeMillis(), currentLedger.updatedAtMs)
+            val updatedLedger = LendingBalanceEngine.applyReversal(
+                ledger = currentLedger,
+                originalEntry = origEntry,
+                actorUid = actorUid,
+                nowMs = now,
+                reversalEntryId = reversalEntryId
+            )
+
+            val reversalEntryMap = mapOf(
+                "ledgerId" to currentLedger.id,
+                "memberUids" to currentLedger.memberUids,
+                "createdByUid" to actorUid,
+                "createdByName" to safeActorName,
+                "entryType" to "reversal",
+                "amountCents" to origEntry.amountCents,
+                "netDeltaCents" to -origDelta,
+                "reversesEntryId" to originalEntryId,
+                "note" to safeNote,
+                "occurredAtMs" to updatedLedger.updatedAtMs,
+                "createdAtMs" to updatedLedger.updatedAtMs
+            )
+
+            val reversalLockMap = mapOf(
+                "ledgerId" to currentLedger.id,
+                "originalEntryId" to originalEntryId,
+                "reversalEntryId" to reversalEntryId,
+                "reversedByUid" to actorUid,
+                "createdAtMs" to updatedLedger.updatedAtMs
+            )
+
+            tx.set(reversalEntryRef, reversalEntryMap)
+            tx.set(reversalLockRef, reversalLockMap)
+            tx.update(ledgerRef, updatedLedger.toActivityUpdateMap())
+            null
+        }.await()
+    }
+
+    /**
+     * Atomically removes [targetUid] from a shared ledger and revokes the existing invite code
+     * (optionally rotating to a fresh 10-char active invite) so a removed member can never rejoin
+     * using a previously shared invite code.
+     */
+    override suspend fun removeMemberFromLedger(
+        ledgerId: String,
+        targetUid: String,
+        rotateInvite: Boolean
+    ): Result<String?> = runVaultOperation(FirestoreOperation.WRITE, "shared_ledgers/$ledgerId") {
+        require(targetUid.isNotBlank()) { "Target member UID is required." }
+        val ledgerRef = sharedLedgersCol().document(ledgerId)
+        val newInviteCode = if (rotateInvite) generateInviteCode() else null
+
+        db.runTransaction { tx ->
+            val currentSnap = tx.get(ledgerRef)
+            require(currentSnap.exists()) { "Shared lending dashboard no longer exists." }
+            val currentLedger = currentSnap.toSharedLendingLedger()
+            require(!currentLedger.isArchived) { "Cannot modify members on an archived dashboard." }
+            require(targetUid != currentLedger.ownerUid) { "The ledger owner cannot be removed." }
+            require(targetUid in currentLedger.memberUids) { "Member is not part of this shared ledger." }
+
+            val oldInviteRef = ledgerInvitesCol().document(currentLedger.inviteCode)
+            val oldInviteSnap = tx.get(oldInviteRef)
+
+            val now = maxOf(System.currentTimeMillis(), currentLedger.updatedAtMs)
+            if (oldInviteSnap.exists() && oldInviteSnap.getString("status") == "ACTIVE") {
+                val oldUpdated = oldInviteSnap.getLong("updatedAtMs") ?: now
+                tx.update(
+                    oldInviteRef,
+                    mapOf(
+                        "status" to "REVOKED",
+                        "updatedAtMs" to maxOf(now, oldUpdated + 1L)
+                    )
+                )
+            }
+
+            if (newInviteCode != null) {
+                tx.set(
+                    ledgerInvitesCol().document(newInviteCode),
+                    mapOf(
+                        "ledgerId" to currentLedger.id,
+                        "ownerUid" to currentLedger.ownerUid,
+                        "title" to currentLedger.title,
+                        "status" to "ACTIVE",
+                        "expiresAtMs" to (now + DEFAULT_LEDGER_INVITE_TTL_MS),
+                        "createdAtMs" to now,
+                        "updatedAtMs" to now
+                    )
+                )
+            }
+
+            val updatedMembers = currentLedger.memberUids.filter { it != targetUid }
+            val updatedNames = currentLedger.memberNames - targetUid
+            val updates = buildMap<String, Any> {
+                put("memberUids", updatedMembers)
+                put("memberNames", updatedNames)
+                if (newInviteCode != null) {
+                    put("inviteCode", newInviteCode)
+                }
+                put("updatedAtMs", now)
+            }
+            tx.update(ledgerRef, updates)
+            newInviteCode
+        }.await()
+    }
+
+    /**
+     * Atomically revokes the current invite code (if still ACTIVE) and issues a fresh active code.
+     */
+    override suspend fun rotateLedgerInvite(
+        ledgerId: String
+    ): Result<String> = runVaultOperation(FirestoreOperation.WRITE, "shared_ledgers/$ledgerId") {
+        val ledgerRef = sharedLedgersCol().document(ledgerId)
+        val newInviteCode = generateInviteCode()
+
+        db.runTransaction { tx ->
+            val currentSnap = tx.get(ledgerRef)
+            require(currentSnap.exists()) { "Shared lending dashboard no longer exists." }
+            val currentLedger = currentSnap.toSharedLendingLedger()
+            require(!currentLedger.isArchived) { "Cannot rotate invites on an archived dashboard." }
+
+            val oldInviteRef = ledgerInvitesCol().document(currentLedger.inviteCode)
+            val oldInviteSnap = tx.get(oldInviteRef)
+
+            val now = maxOf(System.currentTimeMillis(), currentLedger.updatedAtMs)
+            if (oldInviteSnap.exists() && oldInviteSnap.getString("status") == "ACTIVE") {
+                val oldUpdated = oldInviteSnap.getLong("updatedAtMs") ?: now
+                tx.update(
+                    oldInviteRef,
+                    mapOf(
+                        "status" to "REVOKED",
+                        "updatedAtMs" to maxOf(now, oldUpdated + 1L)
+                    )
+                )
+            }
+
+            tx.set(
+                ledgerInvitesCol().document(newInviteCode),
+                mapOf(
+                    "ledgerId" to currentLedger.id,
+                    "ownerUid" to currentLedger.ownerUid,
+                    "title" to currentLedger.title,
+                    "status" to "ACTIVE",
+                    "expiresAtMs" to (now + DEFAULT_LEDGER_INVITE_TTL_MS),
+                    "createdAtMs" to now,
+                    "updatedAtMs" to now
+                )
+            )
+            tx.update(
+                ledgerRef,
+                mapOf(
+                    "inviteCode" to newInviteCode,
+                    "updatedAtMs" to now
+                )
+            )
+            newInviteCode
+        }.await()
+    }
+
+    /**
+     * Allows a non-owner collaborator to voluntarily leave an active shared ledger.
+     */
+    override suspend fun leaveSharedLedger(
+        ledgerId: String,
+        memberUid: String
+    ): Result<Unit> = runVaultOperation(FirestoreOperation.WRITE, "shared_ledgers/$ledgerId") {
+        require(memberUid.isNotBlank()) { "Member UID is required." }
+        val ledgerRef = sharedLedgersCol().document(ledgerId)
+
+        db.runTransaction { tx ->
+            val currentSnap = tx.get(ledgerRef)
+            require(currentSnap.exists()) { "Shared lending dashboard no longer exists." }
+            val currentLedger = currentSnap.toSharedLendingLedger()
+            require(!currentLedger.isArchived) { "Archived dashboards are read-only." }
+            require(memberUid != currentLedger.ownerUid) {
+                "The ledger owner cannot leave. Archive the ledger instead."
+            }
+            require(memberUid in currentLedger.memberUids) { "You are not a member of this ledger." }
+
+            val now = maxOf(System.currentTimeMillis(), currentLedger.updatedAtMs)
+            tx.update(
+                ledgerRef,
+                mapOf(
+                    "memberUids" to currentLedger.memberUids.filter { it != memberUid },
+                    "memberNames" to (currentLedger.memberNames - memberUid),
+                    "updatedAtMs" to now
+                )
+            )
             null
         }.await()
     }
@@ -823,6 +1150,10 @@ class VaultRepository(
         }.await()
     }
 
+    /**
+     * Atomically archives a shared ledger and revokes its active invite code so no new
+     * collaborators can join an archived dashboard.
+     */
     override suspend fun archiveLedger(ledger: SharedLendingLedger): Result<Unit> =
         runVaultOperation(FirestoreOperation.WRITE, "shared_ledgers/${ledger.id}") {
             val ledgerRef = sharedLedgersCol().document(ledger.id)
@@ -830,7 +1161,23 @@ class VaultRepository(
                 val currentSnap = tx.get(ledgerRef)
                 require(currentSnap.exists()) { "Shared lending dashboard no longer exists." }
                 val currentLedger = currentSnap.toSharedLendingLedger()
+                require(!currentLedger.isArchived) { "Dashboard is already archived." }
+
+                val inviteRef = ledgerInvitesCol().document(currentLedger.inviteCode)
+                val inviteSnap = tx.get(inviteRef)
+
                 val now = maxOf(System.currentTimeMillis(), currentLedger.updatedAtMs)
+                if (inviteSnap.exists() && inviteSnap.getString("status") == "ACTIVE") {
+                    val oldUpdated = inviteSnap.getLong("updatedAtMs") ?: now
+                    tx.update(
+                        inviteRef,
+                        mapOf(
+                            "status" to "REVOKED",
+                            "updatedAtMs" to maxOf(now, oldUpdated + 1L)
+                        )
+                    )
+                }
+
                 tx.update(
                     ledgerRef,
                     mapOf(
@@ -842,10 +1189,50 @@ class VaultRepository(
             }.await()
         }
 
+    /**
+     * Atomically deletes a strictly empty single-member ledger (`entrySeq == 0`) and revokes its
+     * invite code so no orphaned entries, reversal locks, or dangling invites can ever exist.
+     */
+    override suspend fun deleteEmptyLedger(ledgerId: String): Result<Unit> =
+        runVaultOperation(FirestoreOperation.DELETE, "shared_ledgers/$ledgerId") {
+            val ledgerRef = sharedLedgersCol().document(ledgerId)
+            db.runTransaction { tx ->
+                val currentSnap = tx.get(ledgerRef)
+                if (!currentSnap.exists()) return@runTransaction null
+                val currentLedger = currentSnap.toSharedLendingLedger()
+                require(currentLedger.canDeleteEmpty) {
+                    "Only empty single-member ledgers with zero activity history can be deleted. Archive this ledger instead."
+                }
+
+                val inviteRef = ledgerInvitesCol().document(currentLedger.inviteCode)
+                val inviteSnap = tx.get(inviteRef)
+
+                val now = maxOf(System.currentTimeMillis(), currentLedger.updatedAtMs)
+                if (inviteSnap.exists() && inviteSnap.getString("status") == "ACTIVE") {
+                    val oldUpdated = inviteSnap.getLong("updatedAtMs") ?: now
+                    tx.update(
+                        inviteRef,
+                        mapOf(
+                            "status" to "REVOKED",
+                            "updatedAtMs" to maxOf(now, oldUpdated + 1L)
+                        )
+                    )
+                }
+
+                tx.delete(ledgerRef)
+                null
+            }.await()
+        }
+
     private fun generateInviteCode(): String {
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        val chars = CharArray(6) { alphabet[random.nextInt(alphabet.length)] }
+        val chars = CharArray(10) { alphabet[random.nextInt(alphabet.length)] }
         return "VL-${String(chars)}"
+    }
+
+    companion object {
+        private val INVITE_CODE_REGEX = Regex("^VL-[A-Z0-9]{6,12}$")
+        const val DEFAULT_LEDGER_INVITE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
     }
 }
 
@@ -858,14 +1245,12 @@ private fun UserProfile.toFirestoreMap(): Map<String, Any> = buildMap {
     put("budgetAlertThresholdPct", budgetAlertThresholdPct)
     put("e2eeEnabled", e2eeEnabled)
     put("e2eeKeyFingerprint", e2eeKeyFingerprint)
-    if (!wrappedVaultKey.isNullOrBlank()) put("wrappedVaultKey", wrappedVaultKey)
-    if (!vaultKeySalt.isNullOrBlank()) put("vaultKeySalt", vaultKeySalt)
+    if (!wrappedVaultKey.isNullOrBlank() && !vaultKeySalt.isNullOrBlank()) {
+        put("wrappedVaultKey", wrappedVaultKey)
+        put("vaultKeySalt", vaultKeySalt)
+    }
     put("biometricLockEnabled", biometricLockEnabled)
     put("twoFactorEnabled", twoFactorEnabled)
-    put("discoverabilityEnabled", discoverabilityEnabled)
-    put("phoneDiscoverabilityEnabled", phoneDiscoverabilityEnabled)
-    put("phoneVerified", phoneVerified)
-    if (!phoneLast4.isNullOrBlank()) put("phoneLast4", phoneLast4)
     put("createdAtMs", createdAtMs)
     put("updatedAtMs", updatedAtMs)
 }
@@ -923,37 +1308,45 @@ private fun DocumentSnapshot.toRawEncryptedExpense(): RawEncryptedExpense = RawE
     updatedAtMs = getLong("updatedAtMs") ?: 0L
 )
 
-private fun SharedLendingLedger.toFirestoreMap(): Map<String, Any> = mapOf(
-    "ownerUid" to ownerUid,
-    "title" to title,
-    "friendName" to friendName,
-    "inviteCode" to inviteCode,
-    "currencyCode" to currencyCode,
-    "memberUids" to memberUids,
-    "memberNames" to memberNames,
-    "lendCount" to lendCount,
-    "borrowCount" to borrowCount,
-    "settledCount" to settledCount,
-    "totalLentCents" to totalLentCents,
-    "totalBorrowedCents" to totalBorrowedCents,
-    "netBalanceCents" to netBalanceCents,
-    "reminderIntervalDays" to reminderIntervalDays,
-    "nextReminderAtMs" to nextReminderAtMs,
-    "status" to status,
-    "createdAtMs" to createdAtMs,
-    "updatedAtMs" to updatedAtMs
-)
+private fun SharedLendingLedger.toFirestoreMap(): Map<String, Any> = buildMap {
+    put("ownerUid", ownerUid)
+    put("title", title)
+    put("friendName", friendName)
+    put("inviteCode", inviteCode)
+    put("currencyCode", currencyCode)
+    put("memberUids", memberUids)
+    put("memberNames", memberNames)
+    put("lendCount", lendCount)
+    put("borrowCount", borrowCount)
+    put("settledCount", settledCount)
+    put("reversalCount", reversalCount)
+    put("totalLentCents", totalLentCents)
+    put("totalBorrowedCents", totalBorrowedCents)
+    put("netSettlementDeltaCents", netSettlementDeltaCents)
+    put("netBalanceCents", netBalanceCents)
+    put("entrySeq", entrySeq)
+    if (!lastEntryId.isNullOrBlank()) put("lastEntryId", lastEntryId)
+    put("reminderIntervalDays", reminderIntervalDays)
+    put("nextReminderAtMs", nextReminderAtMs)
+    put("status", status)
+    put("createdAtMs", createdAtMs)
+    put("updatedAtMs", updatedAtMs)
+}
 
-private fun SharedLendingLedger.toActivityUpdateMap(): Map<String, Any> = mapOf(
-    "lendCount" to lendCount,
-    "borrowCount" to borrowCount,
-    "settledCount" to settledCount,
-    "totalLentCents" to totalLentCents,
-    "totalBorrowedCents" to totalBorrowedCents,
-    "netBalanceCents" to netBalanceCents,
-    "nextReminderAtMs" to nextReminderAtMs,
-    "updatedAtMs" to updatedAtMs
-)
+private fun SharedLendingLedger.toActivityUpdateMap(): Map<String, Any> = buildMap {
+    put("lendCount", lendCount)
+    put("borrowCount", borrowCount)
+    put("settledCount", settledCount)
+    put("reversalCount", reversalCount)
+    put("totalLentCents", totalLentCents)
+    put("totalBorrowedCents", totalBorrowedCents)
+    put("netSettlementDeltaCents", netSettlementDeltaCents)
+    put("netBalanceCents", netBalanceCents)
+    put("entrySeq", entrySeq)
+    if (!lastEntryId.isNullOrBlank()) put("lastEntryId", lastEntryId)
+    put("nextReminderAtMs", nextReminderAtMs)
+    put("updatedAtMs", updatedAtMs)
+}
 
 private fun DocumentSnapshot.toSharedLendingLedger(): SharedLendingLedger {
     val membersRaw = get("memberUids") as? List<*>
@@ -968,6 +1361,13 @@ private fun DocumentSnapshot.toSharedLendingLedger(): SharedLendingLedger {
         ?.toMap()
         .orEmpty()
 
+    val totalLent = getLong("totalLentCents") ?: 0L
+    val totalBorrowed = getLong("totalBorrowedCents") ?: 0L
+    val netBalance = getLong("netBalanceCents") ?: 0L
+    // Safe fallback for pre-Phase-C docs missing netSettlementDeltaCents
+    val netSettlementDelta = getLong("netSettlementDeltaCents")
+        ?: (netBalance - (totalLent - totalBorrowed))
+
     return SharedLendingLedger(
         id = id,
         ownerUid = getString("ownerUid") ?: "",
@@ -980,9 +1380,13 @@ private fun DocumentSnapshot.toSharedLendingLedger(): SharedLendingLedger {
         lendCount = (getLong("lendCount") ?: 0L).toInt(),
         borrowCount = (getLong("borrowCount") ?: 0L).toInt(),
         settledCount = (getLong("settledCount") ?: 0L).toInt(),
-        totalLentCents = getLong("totalLentCents") ?: 0L,
-        totalBorrowedCents = getLong("totalBorrowedCents") ?: 0L,
-        netBalanceCents = getLong("netBalanceCents") ?: 0L,
+        reversalCount = (getLong("reversalCount") ?: 0L).toInt(),
+        totalLentCents = totalLent,
+        totalBorrowedCents = totalBorrowed,
+        netSettlementDeltaCents = netSettlementDelta,
+        netBalanceCents = netBalance,
+        entrySeq = (getLong("entrySeq") ?: 0L).toInt(),
+        lastEntryId = getString("lastEntryId"),
         reminderIntervalDays = (getLong("reminderIntervalDays") ?: 7L).toInt(),
         nextReminderAtMs = getLong("nextReminderAtMs") ?: 0L,
         status = getString("status") ?: "active",
@@ -1003,6 +1407,8 @@ private fun DocumentSnapshot.toLendingEntry(): LendingEntry {
         createdByName = getString("createdByName") ?: "Member",
         entryType = getString("entryType") ?: "lend",
         amountCents = getLong("amountCents") ?: 0L,
+        netDeltaCents = getLong("netDeltaCents") ?: 0L,
+        reversesEntryId = getString("reversesEntryId"),
         note = getString("note") ?: "",
         occurredAtMs = getLong("occurredAtMs") ?: 0L,
         createdAtMs = getLong("createdAtMs") ?: 0L

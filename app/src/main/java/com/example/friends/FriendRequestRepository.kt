@@ -1,10 +1,10 @@
 package com.example.friends
 
 import android.content.Context
-import com.example.R
 import com.example.data.VaultSyncException
 import com.example.firebase.FirestoreErrorHandler
 import com.example.firebase.FirestoreOperation
+import com.example.firebase.FirestoreProvider
 import com.example.firebase.SyncRetryPolicy
 import com.example.firebase.SyncSnapshot
 import com.example.firebase.SyncStreamEvent
@@ -13,7 +13,6 @@ import com.example.firebase.resilientSyncFlow
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.MetadataChanges
-import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -29,8 +28,7 @@ class FriendRequestRepository(
     private val retryPolicy: SyncRetryPolicy = SyncRetryPolicy()
 ) : FriendRequestDataSource {
 
-    private val databaseId: String = context.getString(R.string.firestore_database_id)
-    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(databaseId)
+    private val db: FirebaseFirestore = FirestoreProvider.getInstance(context)
 
     private fun requestsCol() = db.collection("friend_requests")
     private fun friendDoc(ownerUid: String, friendDocId: String) =
@@ -60,14 +58,15 @@ class FriendRequestRepository(
             callbackFlow {
                 val reg = requestsCol()
                     .whereArrayContains("participantUids", uid)
-                    .orderBy("updatedAtMs", Query.Direction.DESCENDING)
                     .addSnapshotListener(MetadataChanges.INCLUDE) { snaps, error ->
                         if (error != null) {
                             close(error)
                             return@addSnapshotListener
                         }
                         if (snaps == null) return@addSnapshotListener
-                        val items = snaps.documents.map { it.toFriendRequest() }
+                        val items = snaps.documents
+                            .map { it.toFriendRequest() }
+                            .sortedByDescending { it.updatedAtMs }
                         trySend(
                             SyncSnapshot(
                                 data = items,
@@ -184,8 +183,6 @@ class FriendRequestRepository(
             val senderFriendRef = friendDoc(req.fromUid, FriendRequestIdHelper.registeredFriendDocId(recipientUid))
 
             val myExistingFriend = tx.get(myFriendRef)
-            val senderExistingFriend = tx.get(senderFriendRef)
-
             val now = maxOf(System.currentTimeMillis(), req.updatedAtMs + 1L)
 
             tx.update(
@@ -211,19 +208,18 @@ class FriendRequestRepository(
                 )
             }
 
-            if (!senderExistingFriend.exists()) {
-                tx.set(
-                    senderFriendRef,
-                    mapOf(
-                        "contactType" to ContactType.REGISTERED.wireValue,
-                        "linkedUid" to recipientUid,
-                        "displayName" to cleanRecipientName,
-                        "inviteStatus" to FriendInviteStatus.LINKED.wireValue,
-                        "createdAtMs" to now,
-                        "updatedAtMs" to now
-                    )
+            // Write reciprocal friend doc for sender without cross-user tx.get() (rules enforce strict owner-only read)
+            tx.set(
+                senderFriendRef,
+                mapOf(
+                    "contactType" to ContactType.REGISTERED.wireValue,
+                    "linkedUid" to recipientUid,
+                    "displayName" to cleanRecipientName,
+                    "inviteStatus" to FriendInviteStatus.LINKED.wireValue,
+                    "createdAtMs" to now,
+                    "updatedAtMs" to now
                 )
-            }
+            )
             null
         }.await()
         Unit
@@ -299,18 +295,19 @@ class FriendRequestRepository(
 
         db.runTransaction { tx ->
             val mySnap = tx.get(myFriendRef)
-            val otherSnap = tx.get(otherFriendRef)
             val reqSnap = tx.get(reqRef)
 
-            if (mySnap.exists()) {
-                tx.delete(myFriendRef)
-            }
-            if (otherSnap.exists()) {
-                tx.delete(otherFriendRef)
-            }
-            if (reqSnap.exists() &&
+            val hasAcceptedReq = reqSnap.exists() &&
                 FriendRequestStatus.fromWire(reqSnap.getString("status")) == FriendRequestStatus.ACCEPTED
-            ) {
+
+            if (!mySnap.exists() && !hasAcceptedReq) {
+                return@runTransaction null
+            }
+
+            // Symmetric 3-doc atomic unfriend without cross-user tx.get(otherFriendRef)
+            tx.delete(myFriendRef)
+            tx.delete(otherFriendRef)
+            if (hasAcceptedReq) {
                 tx.delete(reqRef)
             }
             null

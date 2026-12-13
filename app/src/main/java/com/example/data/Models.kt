@@ -70,9 +70,13 @@ data class SharedLendingLedger(
     val lendCount: Int = 0,
     val borrowCount: Int = 0,
     val settledCount: Int = 0,
+    val reversalCount: Int = 0,
     val totalLentCents: Long = 0L,
     val totalBorrowedCents: Long = 0L,
+    val netSettlementDeltaCents: Long = 0L,
     val netBalanceCents: Long = 0L,
+    val entrySeq: Int = 0,
+    val lastEntryId: String? = null,
     val reminderIntervalDays: Int = 7,
     val nextReminderAtMs: Long = 0L,
     val status: String = "active",
@@ -83,6 +87,14 @@ data class SharedLendingLedger(
     val isArchived: Boolean get() = status == "archived"
     val totalExchangeCount: Int get() = lendCount + borrowCount
     val effectiveLastActivityMs: Long get() = maxOf(updatedAtMs, lastJoinedAtMs ?: 0L)
+    val canDeleteEmpty: Boolean
+        get() = memberUids.size == 1 &&
+            entrySeq == 0 &&
+            lendCount == 0 &&
+            borrowCount == 0 &&
+            settledCount == 0 &&
+            reversalCount == 0 &&
+            lastEntryId == null
 }
 
 data class JoinedLedgerResult(
@@ -110,10 +122,14 @@ data class LendingEntry(
     val createdByName: String = "",
     val entryType: String = "lend",
     val amountCents: Long = 0L,
+    val netDeltaCents: Long = 0L,
+    val reversesEntryId: String? = null,
     val note: String = "",
     val occurredAtMs: Long = 0L,
     val createdAtMs: Long = 0L
-)
+) {
+    val isReversal: Boolean get() = entryType == "reversal"
+}
 
 enum class BudgetAlertSeverity {
     WARNING,
@@ -161,7 +177,11 @@ data class ScannedReceiptResult(
     val suggestedCategoryName: String,
     val paymentMethod: String,
     val notes: String,
-    val lineItems: List<String>
+    val lineItems: List<String>,
+    val detectedCurrencyCode: String = "",
+    val warnings: List<String> = emptyList(),
+    val encryptedReceiptId: String? = null,
+    val rawTextLineCount: Int = 0
 )
 
 object DefaultCategories {
@@ -222,6 +242,32 @@ object DefaultCategories {
 object LedgerFormatting {
 
     const val MAX_MINOR_UNITS = 1_000_000_000L
+
+    val SUPPORTED_CURRENCIES: Set<String> = setOf("INR", "USD", "EUR", "GBP", "CAD", "JPY")
+
+    /**
+     * Auto-detects the user's preferred currency from the device locale on first sign-in.
+     * Defaults to INR in India, maps other supported ISO 4217 currencies directly, and falls back to USD.
+     */
+    fun detectLocalCurrencyCode(locale: Locale = Locale.getDefault()): String {
+        val country = locale.country.trim().uppercase(Locale.US)
+        if (country == "IN") return "INR"
+        val detected = runCatching { Currency.getInstance(locale).currencyCode.uppercase(Locale.US) }
+            .getOrNull()
+        return if (detected != null && detected in SUPPORTED_CURRENCIES) detected else "USD"
+    }
+
+    /**
+     * Returns a sensible default monthly budget in minor units for newly initialized accounts.
+     * For INR: ₹25,000.00 (2,500,000 paise). For JPY: ¥250,000 (250,000 yen). Otherwise 2,500.00.
+     */
+    fun defaultMonthlyBudgetForCurrency(currencyCode: String): Long {
+        return when (currencyCode.trim().uppercase(Locale.US)) {
+            "INR" -> 2_500_000L
+            "JPY" -> 250_000L
+            else -> 250_000L
+        }
+    }
 
     /**
      * Returns the ISO 4217 minor-unit fraction digits for [currencyCode] (e.g., 2 for USD, 0 for JPY).
@@ -290,7 +336,13 @@ object LedgerFormatting {
         val normalizedCode = currencyCode.trim().uppercase(Locale.US).ifBlank { "USD" }
         val digits = fractionDigitsFor(normalizedCode)
         val amount = BigDecimal.valueOf(cents, digits)
-        val nf = NumberFormat.getCurrencyInstance(Locale.US)
+        val displayLocale = when (normalizedCode) {
+            "INR" -> Locale("en", "IN")
+            "GBP" -> Locale.UK
+            "EUR" -> Locale.GERMANY
+            else -> Locale.US
+        }
+        val nf = NumberFormat.getCurrencyInstance(displayLocale)
         runCatching {
             nf.currency = Currency.getInstance(normalizedCode)
         }

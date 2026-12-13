@@ -214,19 +214,60 @@ data class ViewerLedgerPerspective(
 object LendingBalanceEngine {
 
     /**
+     * Computes the exact canonical owner-relative signed delta (`netDeltaCents`) for a normal
+     * lending entry (`lend`, `borrow`, or `settlement`).
+     *
+     * Rejects settlements when there is no outstanding balance (`netBalanceCents == 0`) or when
+     * `amountCents > abs(netBalanceCents)` (overpayments must be split into a full settlement plus
+     * a separate lend/borrow entry so aggregate balances remain exact and auditable).
+     */
+    fun computeNormalNetDeltaCents(
+        ledger: SharedLendingLedger,
+        actorUid: String,
+        entryType: String,
+        amountCents: Long
+    ): Long {
+        require(!ledger.isArchived) { "Archived dashboards are read-only." }
+        require(amountCents > 0L) { "Amount must be greater than zero." }
+        require(entryType in setOf("lend", "borrow", "settlement")) {
+            "Unsupported entry type: $entryType"
+        }
+
+        val actorIsOwner = actorUid == ledger.ownerUid
+        return when (entryType) {
+            "lend" -> if (actorIsOwner) amountCents else -amountCents
+            "borrow" -> if (actorIsOwner) -amountCents else amountCents
+            "settlement" -> {
+                val outstanding = abs(ledger.netBalanceCents)
+                require(outstanding > 0L) { "There is no outstanding balance to settle." }
+                require(amountCents <= outstanding) {
+                    "Amount exceeds the outstanding balance. Record a full settlement and a separate lend/borrow entry for the remainder."
+                }
+                if (ledger.netBalanceCents > 0L) -amountCents else amountCents
+            }
+            else -> throw IllegalArgumentException("Unsupported entry type: $entryType")
+        }
+    }
+
+    /**
      * Applies a lending activity (`lend`, `borrow`, or `settlement`) by [actorUid] to [ledger],
-     * normalizing into the canonical owner-relative fields stored in Firestore.
+     * normalizing into the canonical owner-relative fields stored in Firestore and maintaining
+     * the closed-form invariant `netBalanceCents == totalLentCents - totalBorrowedCents + netSettlementDeltaCents`.
      */
     fun applyActivity(
         ledger: SharedLendingLedger,
         actorUid: String,
         entryType: String,
         amountCents: Long,
-        nowMs: Long
+        nowMs: Long,
+        entryId: String? = null
     ): SharedLendingLedger {
-        require(!ledger.isArchived) { "Archived dashboards are read-only." }
-        require(amountCents > 0L) { "Amount must be greater than zero." }
-        require(entryType in setOf("lend", "borrow", "settlement")) { "Unsupported entry type: $entryType" }
+        val netDelta = computeNormalNetDeltaCents(
+            ledger = ledger,
+            actorUid = actorUid,
+            entryType = entryType,
+            amountCents = amountCents
+        )
 
         val actorIsOwner = actorUid == ledger.ownerUid
         // Canonical owner-relative direction:
@@ -244,16 +285,15 @@ object LendingBalanceEngine {
 
         val newTotalLent = if (canonicalType == "lend") ledger.totalLentCents + amountCents else ledger.totalLentCents
         val newTotalBorrowed = if (canonicalType == "borrow") ledger.totalBorrowedCents + amountCents else ledger.totalBorrowedCents
+        val newNetSettlementDelta = if (canonicalType == "settlement") {
+            ledger.netSettlementDeltaCents + netDelta
+        } else {
+            ledger.netSettlementDeltaCents
+        }
+        val newNetBalance = ledger.netBalanceCents + netDelta
 
-        val newNetBalance = when (canonicalType) {
-            "lend" -> ledger.netBalanceCents + amountCents
-            "borrow" -> ledger.netBalanceCents - amountCents
-            "settlement" -> when {
-                ledger.netBalanceCents > 0L -> (ledger.netBalanceCents - amountCents).coerceAtLeast(0L)
-                ledger.netBalanceCents < 0L -> (ledger.netBalanceCents + amountCents).coerceAtMost(0L)
-                else -> 0L
-            }
-            else -> ledger.netBalanceCents
+        check(newNetBalance == newTotalLent - newTotalBorrowed + newNetSettlementDelta) {
+            "Ledger aggregate invariant violation after applying $entryType."
         }
 
         val safeNow = maxOf(nowMs, ledger.updatedAtMs)
@@ -269,14 +309,121 @@ object LendingBalanceEngine {
             settledCount = newSettledCount,
             totalLentCents = newTotalLent,
             totalBorrowedCents = newTotalBorrowed,
+            netSettlementDeltaCents = newNetSettlementDelta,
             netBalanceCents = newNetBalance,
+            entrySeq = ledger.entrySeq + 1,
+            lastEntryId = entryId ?: ledger.lastEntryId,
             nextReminderAtMs = nextReminder,
             updatedAtMs = safeNow
         )
     }
 
     /**
-     * Replays an ordered list of [LendingEntry] records from zero to verify canonical ledger balances.
+     * Resolves the original entry's canonical signed `netDeltaCents`.
+     * Uses the persisted `netDeltaCents` whenever present; falls back to deriving the exact sign
+     * for pre-Phase-C legacy `lend`/`borrow` entries where `netDeltaCents` was not yet stored.
+     */
+    fun resolveOriginalNetDeltaCents(
+        ledgerOwnerUid: String,
+        originalEntry: LendingEntry
+    ): Long {
+        require(originalEntry.amountCents > 0L) { "Original entry amount must be greater than zero." }
+        if (originalEntry.netDeltaCents == originalEntry.amountCents ||
+            originalEntry.netDeltaCents == -originalEntry.amountCents
+        ) {
+            return originalEntry.netDeltaCents
+        }
+        val actorIsOwner = originalEntry.createdByUid == ledgerOwnerUid
+        return when (originalEntry.entryType) {
+            "lend" -> if (actorIsOwner) originalEntry.amountCents else -originalEntry.amountCents
+            "borrow" -> if (actorIsOwner) -originalEntry.amountCents else originalEntry.amountCents
+            else -> throw IllegalStateException(
+                "Original settlement entry ${originalEntry.id} is missing signed netDeltaCents and cannot be safely reversed."
+            )
+        }
+    }
+
+    /**
+     * Applies an auditable, single-use reversal of [originalEntry] by [actorUid], inverting its
+     * exact signed delta (`-originalEntry.netDeltaCents`) and preserving the closed-form aggregate
+     * invariant even if the ledger balance flipped sign after the original entry was recorded.
+     */
+    fun applyReversal(
+        ledger: SharedLendingLedger,
+        originalEntry: LendingEntry,
+        actorUid: String,
+        nowMs: Long,
+        reversalEntryId: String? = null
+    ): SharedLendingLedger {
+        require(!ledger.isArchived) { "Archived dashboards are read-only." }
+        require(originalEntry.entryType in setOf("lend", "borrow", "settlement")) {
+            "Reversal entries cannot themselves be reversed."
+        }
+        require(actorUid == originalEntry.createdByUid || actorUid == ledger.ownerUid) {
+            "Only the original entry author or ledger owner can reverse an entry."
+        }
+        require(originalEntry.amountCents > 0L) { "Original entry amount must be greater than zero." }
+
+        val origDelta = resolveOriginalNetDeltaCents(ledger.ownerUid, originalEntry)
+        val amt = originalEntry.amountCents
+        val origActorIsOwner = originalEntry.createdByUid == ledger.ownerUid
+        val origCanonicalType = when (originalEntry.entryType) {
+            "lend" -> if (origActorIsOwner) "lend" else "borrow"
+            "borrow" -> if (origActorIsOwner) "borrow" else "lend"
+            else -> "settlement"
+        }
+
+        val newLendCount = if (origCanonicalType == "lend") ledger.lendCount - 1 else ledger.lendCount
+        val newBorrowCount = if (origCanonicalType == "borrow") ledger.borrowCount - 1 else ledger.borrowCount
+        val newSettledCount = if (origCanonicalType == "settlement") ledger.settledCount - 1 else ledger.settledCount
+
+        require(newLendCount >= 0 && newBorrowCount >= 0 && newSettledCount >= 0) {
+            "Reversal would cause a negative activity counter."
+        }
+
+        val newTotalLent = if (origCanonicalType == "lend") ledger.totalLentCents - amt else ledger.totalLentCents
+        val newTotalBorrowed = if (origCanonicalType == "borrow") ledger.totalBorrowedCents - amt else ledger.totalBorrowedCents
+        require(newTotalLent >= 0L && newTotalBorrowed >= 0L) {
+            "Reversal would cause a negative cumulative total."
+        }
+
+        val newNetSettlementDelta = if (origCanonicalType == "settlement") {
+            ledger.netSettlementDeltaCents - origDelta
+        } else {
+            ledger.netSettlementDeltaCents
+        }
+        val newNetBalance = ledger.netBalanceCents - origDelta
+
+        check(newNetBalance == newTotalLent - newTotalBorrowed + newNetSettlementDelta) {
+            "Ledger aggregate invariant violation after reversing entry ${originalEntry.id}."
+        }
+
+        val safeNow = maxOf(nowMs, ledger.updatedAtMs)
+        val nextReminder = if (newNetBalance == 0L) {
+            0L
+        } else {
+            safeNow + ledger.reminderIntervalDays * 86_400_000L
+        }
+
+        return ledger.copy(
+            lendCount = newLendCount,
+            borrowCount = newBorrowCount,
+            settledCount = newSettledCount,
+            reversalCount = ledger.reversalCount + 1,
+            totalLentCents = newTotalLent,
+            totalBorrowedCents = newTotalBorrowed,
+            netSettlementDeltaCents = newNetSettlementDelta,
+            netBalanceCents = newNetBalance,
+            entrySeq = ledger.entrySeq + 1,
+            lastEntryId = reversalEntryId ?: ledger.lastEntryId,
+            nextReminderAtMs = nextReminder,
+            updatedAtMs = safeNow
+        )
+    }
+
+    /**
+     * Replays an ordered list of [LendingEntry] records (including reversals) from zero
+     * to verify canonical ledger balances and aggregate invariants.
      */
     fun reconcileFromEntries(
         baseLedger: SharedLendingLedger,
@@ -286,20 +433,63 @@ object LendingBalanceEngine {
             lendCount = 0,
             borrowCount = 0,
             settledCount = 0,
+            reversalCount = 0,
             totalLentCents = 0L,
             totalBorrowedCents = 0L,
+            netSettlementDeltaCents = 0L,
             netBalanceCents = 0L,
+            entrySeq = 0,
+            lastEntryId = null,
             status = "active"
         )
-        entriesAscending.sortedBy { it.occurredAtMs }.forEach { entry ->
-            current = applyActivity(
-                ledger = current,
-                actorUid = entry.createdByUid,
-                entryType = entry.entryType,
-                amountCents = entry.amountCents,
-                nowMs = entry.occurredAtMs
-            )
-        }
+        val entriesById = linkedMapOf<String, LendingEntry>()
+        val reversedIds = hashSetOf<String>()
+
+        entriesAscending
+            .sortedWith(compareBy<LendingEntry> { it.occurredAtMs }.thenBy { it.createdAtMs })
+            .forEach { entry ->
+                if (entry.entryType == "reversal") {
+                    val targetId = requireNotNull(entry.reversesEntryId?.takeIf { it.isNotBlank() }) {
+                        "Reversal entry ${entry.id} is missing reversesEntryId."
+                    }
+                    require(reversedIds.add(targetId)) {
+                        "Duplicate reversal detected for entry $targetId."
+                    }
+                    val orig = requireNotNull(entriesById[targetId]) {
+                        "Original entry $targetId not found prior to reversal ${entry.id}."
+                    }
+                    current = applyReversal(
+                        ledger = current,
+                        originalEntry = orig,
+                        actorUid = entry.createdByUid,
+                        nowMs = entry.occurredAtMs,
+                        reversalEntryId = entry.id.takeIf { it.isNotBlank() }
+                    )
+                } else {
+                    val computedDelta = computeNormalNetDeltaCents(
+                        ledger = current,
+                        actorUid = entry.createdByUid,
+                        entryType = entry.entryType,
+                        amountCents = entry.amountCents
+                    )
+                    val hydratedEntry = if (entry.netDeltaCents == 0L) {
+                        entry.copy(netDeltaCents = computedDelta)
+                    } else {
+                        entry
+                    }
+                    if (hydratedEntry.id.isNotBlank()) {
+                        entriesById[hydratedEntry.id] = hydratedEntry
+                    }
+                    current = applyActivity(
+                        ledger = current,
+                        actorUid = entry.createdByUid,
+                        entryType = entry.entryType,
+                        amountCents = entry.amountCents,
+                        nowMs = entry.occurredAtMs,
+                        entryId = entry.id.takeIf { it.isNotBlank() }
+                    )
+                }
+            }
         return current
     }
 
@@ -357,6 +547,7 @@ object LendingBalanceEngine {
         return when (entry.entryType) {
             "lend" -> "$actor lent"
             "borrow" -> "$actor borrowed"
+            "reversal" -> "$actor reversed"
             else -> "$actor settled"
         }
     }
