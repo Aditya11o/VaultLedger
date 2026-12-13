@@ -1,12 +1,7 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,16 +24,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.TrendingDown
-import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -49,9 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,12 +52,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -87,11 +75,9 @@ import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultScreenLoadingSkeleton
 import com.example.ui.components.VaultSectionHeader
 import com.example.ui.components.VaultSpacing
-import com.example.ui.components.VaultStatusBadge
 import com.example.ui.components.categoryIconFor
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.MonoFontFamily
-import com.example.ui.theme.VaultTheme
 import kotlin.math.roundToInt
 
 @Composable
@@ -110,20 +96,9 @@ fun AnalyticsScreen(
         return
     }
 
-    val vaultColors = VaultTheme.colors
     val summary = state.monthlyAnalytics
     val currency = state.profile?.currencyCode ?: "USD"
     var showExportDialog by remember { mutableStateOf(false) }
-
-    var chartAnimTarget by remember(summary.monthKey, summary.totalSpentCents) { mutableFloatStateOf(0f) }
-    LaunchedEffect(summary.monthKey, summary.totalSpentCents) {
-        chartAnimTarget = 1f
-    }
-    val chartProgress by animateFloatAsState(
-        targetValue = chartAnimTarget,
-        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
-        label = "analytics_chart_reveal"
-    )
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -133,103 +108,77 @@ fun AnalyticsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(VaultSpacing.SectionGap)
     ) {
-        // Refined Segmented Month Navigator with MoM Delta Pill
-        item(key = "analytics_month_selector") {
+        // Month Selector
+        item {
             VaultCard {
-                Column {
-                    Row(
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onPreviousMonth,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .size(48.dp)
+                            .testTag("analytics_prev_month")
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = vaultColors.surfaceElevated,
-                            border = BorderStroke(1.dp, vaultColors.borderSubtle)
-                        ) {
-                            IconButton(
-                                onClick = onPreviousMonth,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("analytics_prev_month")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                    contentDescription = "Previous month"
-                                )
-                            }
-                        }
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 10.dp)
-                        ) {
-                            Text(
-                                text = LedgerFormatting.formatMonthLabel(summary.monthKey),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val mom = summary.momDeltaPct
-                            if (mom != null) {
-                                val rounded = mom.roundToInt()
-                                val isIncrease = rounded > 0
-                                val badgeTint = if (isIncrease) MaterialTheme.colorScheme.error else vaultColors.positive
-                                val sign = if (rounded > 0) "+" else ""
-                                VaultStatusBadge(
-                                    label = "$sign$rounded% vs prior month",
-                                    tint = badgeTint,
-                                    icon = if (isIncrease) Icons.AutoMirrored.Filled.TrendingUp else Icons.AutoMirrored.Filled.TrendingDown
-                                )
-                            } else {
-                                VaultStatusBadge(
-                                    label = "${summary.transactionCount} transactions",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    containerColor = vaultColors.surfaceElevated
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = vaultColors.surfaceElevated,
-                            border = BorderStroke(1.dp, vaultColors.borderSubtle)
-                        ) {
-                            IconButton(
-                                onClick = onNextMonth,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .testTag("analytics_next_month")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = "Next month"
-                                )
-                            }
-                        }
-                    }
-                    if (state.isLoadingSelectedMonth) {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .testTag("analytics_month_loading_bar"),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = Color.Transparent
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Previous month"
                         )
                     }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = LedgerFormatting.formatMonthLabel(summary.monthKey),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val deltaText = summary.momDeltaPct?.let { pct ->
+                            val sign = if (pct >= 0) "+" else ""
+                            "$sign${pct.roundToInt()}% vs prior month"
+                        } ?: "${summary.transactionCount} transactions"
+                        Text(
+                            text = deltaText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = onNextMonth,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("analytics_next_month")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Next month"
+                        )
+                    }
+                }
+                if (state.isLoadingSelectedMonth) {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .testTag("analytics_month_loading_bar")
+                    )
                 }
             }
         }
 
         // KPI Metric Strip with equalized height
-        item(key = "analytics_kpi_strip") {
+        item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -239,8 +188,6 @@ fun AnalyticsScreen(
                 MetricTile(
                     label = "Daily Average",
                     value = LedgerFormatting.formatCents(summary.dailyAverageCents, currency),
-                    icon = Icons.Filled.CalendarToday,
-                    accent = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -248,8 +195,6 @@ fun AnalyticsScreen(
                 MetricTile(
                     label = "Month Projection",
                     value = LedgerFormatting.formatCents(summary.projectedMonthCents, currency),
-                    icon = Icons.Filled.ShowChart,
-                    accent = vaultColors.info,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
@@ -257,8 +202,8 @@ fun AnalyticsScreen(
             }
         }
 
-        // Category Distribution Donut Chart & Export Action
-        item(key = "analytics_category_donut") {
+        // Category Distribution Donut Chart
+        item {
             VaultCard {
                 Column(
                     modifier = Modifier.padding(VaultSpacing.CardPadding),
@@ -266,15 +211,12 @@ fun AnalyticsScreen(
                 ) {
                     VaultSectionHeader(
                         title = "Category Breakdown",
-                        subtitle = "${summary.transactionCount} entries in ${LedgerFormatting.formatMonthLabel(summary.monthKey)}",
                         trailing = {
                             VaultOutlinedButton(
                                 text = "Export",
                                 icon = Icons.Filled.IosShare,
                                 onClick = { showExportDialog = true },
                                 minHeight = 42.dp,
-                                contentColor = MaterialTheme.colorScheme.primary,
-                                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
                                 modifier = Modifier.testTag("export_monthly_report_button")
                             )
                         }
@@ -287,18 +229,16 @@ fun AnalyticsScreen(
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(18.dp)
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 SpendingDonutChart(
                                     slices = summary.categoryBreakdown,
                                     totalLabel = LedgerFormatting.formatCents(summary.totalSpentCents, currency),
-                                    revealProgress = chartProgress,
-                                    modifier = Modifier.size(148.dp)
+                                    modifier = Modifier.size(136.dp)
                                 )
                                 CategoryLegendColumn(
                                     activeSlices = activeSlices,
                                     monthKey = summary.monthKey,
-                                    currencyCode = currency,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -306,18 +246,16 @@ fun AnalyticsScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 SpendingDonutChart(
                                     slices = summary.categoryBreakdown,
                                     totalLabel = LedgerFormatting.formatCents(summary.totalSpentCents, currency),
-                                    revealProgress = chartProgress,
-                                    modifier = Modifier.size(142.dp)
+                                    modifier = Modifier.size(132.dp)
                                 )
                                 CategoryLegendColumn(
                                     activeSlices = activeSlices,
                                     monthKey = summary.monthKey,
-                                    currencyCode = currency,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -328,52 +266,27 @@ fun AnalyticsScreen(
         }
 
         // Daily Spending Velocity Bar Chart
-        item(key = "analytics_daily_velocity") {
-            val peakPoint = remember(summary.dailySeries) {
-                summary.dailySeries.maxByOrNull { it.amountCents }?.takeIf { it.amountCents > 0L }
-            }
+        item {
             VaultCard {
                 Column(
                     modifier = Modifier.padding(VaultSpacing.CardPadding),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Daily Spending Velocity",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = peakPoint?.let {
-                                    "Peak Day ${it.dayOfMonth} · ${LedgerFormatting.formatCents(it.amountCents, currency)}"
-                                } ?: "Daily cashflow intensity across the month",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
+                    Text(
+                        text = "Daily Spending Velocity",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     DailyVelocityBarChart(
                         points = summary.dailySeries,
                         barColor = MaterialTheme.colorScheme.primary,
-                        peakBarColor = vaultColors.info,
-                        trackColor = vaultColors.surfaceElevated,
-                        gridColor = vaultColors.borderSubtle,
-                        revealProgress = chartProgress,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(132.dp)
+                            .height(118.dp)
                     )
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -405,10 +318,9 @@ fun AnalyticsScreen(
         }
 
         // Custom Spending Categories Section
-        item(key = "analytics_categories_header") {
+        item {
             VaultSectionHeader(
                 title = "Spending Categories",
-                subtitle = "Monthly caps & utilization",
                 trailing = {
                     VaultPrimaryButton(
                         text = "New",
@@ -426,72 +338,61 @@ fun AnalyticsScreen(
             val isUncategorized = cat.id == DefaultCategories.UNCATEGORIZED_ID
             val accent = parseHexColor(cat.colorHex)
             val pct = (catAnalytics.budgetUtilization * 100f).roundToInt()
-            val animUtilization by animateFloatAsState(
-                targetValue = catAnalytics.budgetUtilization.coerceIn(0f, 1f),
-                animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
-                label = "cat_progress_${cat.id}"
-            )
 
             VaultCard(modifier = Modifier.testTag("category_card_${cat.id}")) {
                 Column(
                     modifier = Modifier.padding(VaultSpacing.CardPadding),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            modifier = Modifier.size(42.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            color = accent.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = categoryIconFor(cat.iconKey),
-                                    contentDescription = cat.name,
-                                    tint = accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = categoryIconFor(cat.iconKey),
+                                contentDescription = cat.name,
+                                tint = accent,
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = cat.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (!isUncategorized) {
-                                    VaultStatusBadge(
-                                        label = "$pct%",
-                                        tint = when {
-                                            pct >= 100 -> MaterialTheme.colorScheme.error
-                                            pct >= 80 -> vaultColors.warning
-                                            else -> accent
-                                        }
-                                    )
-                                }
-                            }
+                            Text(
+                                text = cat.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(
                                 text = if (isUncategorized) {
                                     "${LedgerFormatting.formatCents(catAnalytics.spentCents, currency)} · Deleted category records"
                                 } else {
-                                    "${LedgerFormatting.formatCents(catAnalytics.spentCents, currency)} of ${LedgerFormatting.formatCents(cat.monthlyBudgetCents, currency)} · ${catAnalytics.transactionCount} tx"
+                                    "${LedgerFormatting.formatCents(catAnalytics.spentCents, currency)} / ${LedgerFormatting.formatCents(cat.monthlyBudgetCents, currency)}"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isUncategorized) {
+                                    "${catAnalytics.transactionCount} tx · No budget cap"
+                                } else {
+                                    "${catAnalytics.transactionCount} tx · $pct% of cap"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (!isUncategorized && pct >= 100) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -500,19 +401,18 @@ fun AnalyticsScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = { onEditCategory(cat) },
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Edit,
                                         contentDescription = "Edit ${cat.name}",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 if (cat.customCategory) {
                                     IconButton(
                                         onClick = { onDeleteCategory(cat) },
-                                        modifier = Modifier.size(44.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.DeleteOutline,
@@ -528,13 +428,12 @@ fun AnalyticsScreen(
 
                     if (!isUncategorized) {
                         LinearProgressIndicator(
-                            progress = { animUtilization },
+                            progress = { catAnalytics.budgetUtilization.coerceIn(0f, 1f) },
                             color = if (pct >= 100) MaterialTheme.colorScheme.error else accent,
-                            trackColor = vaultColors.surfaceElevated,
-                            strokeCap = StrokeCap.Round,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(7.dp)
+                                .height(6.dp)
                                 .clip(CircleShape)
                         )
                     }
@@ -548,39 +447,29 @@ fun AnalyticsScreen(
     if (showExportDialog) {
         AlertDialog(
             onDismissRequest = { showExportDialog = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = MaterialTheme.shapes.extraLarge,
             title = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Export Statement",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = LedgerFormatting.formatMonthLabel(summary.monthKey),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+                Text(
+                    text = "Export ${LedgerFormatting.formatMonthLabel(summary.monthKey)}",
+                    style = MaterialTheme.typography.titleLarge
+                )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Generate and share a monthly statement locally from your encrypted device vault.",
+                        text = "Choose a monthly statement format to generate and share privately from your device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     StatementExportFormat.entries.forEach { format ->
-                        val (icon, tint) = when (format) {
-                            StatementExportFormat.PDF -> Icons.Filled.PictureAsPdf to MaterialTheme.colorScheme.error
-                            StatementExportFormat.CSV -> Icons.Filled.TableChart to MaterialTheme.colorScheme.primary
-                            StatementExportFormat.TEXT -> Icons.Filled.Description to vaultColors.info
+                        val icon = when (format) {
+                            StatementExportFormat.PDF -> Icons.Filled.PictureAsPdf
+                            StatementExportFormat.CSV -> Icons.Filled.TableChart
+                            StatementExportFormat.TEXT -> Icons.Filled.Description
                         }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = vaultColors.surfaceElevated,
-                            border = BorderStroke(1.dp, vaultColors.borderSubtle),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -590,28 +479,17 @@ fun AnalyticsScreen(
                                 .testTag("export_format_${format.name.lowercase()}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(14.dp),
+                                modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Surface(
-                                    modifier = Modifier.size(40.dp),
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = tint.copy(alpha = 0.14f)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = format.label,
-                                            tint = tint,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = format.label,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = format.label,
                                         style = MaterialTheme.typography.titleSmall,
@@ -642,12 +520,11 @@ fun AnalyticsScreen(
 private fun CategoryLegendColumn(
     activeSlices: List<CategoryAnalytics>,
     monthKey: String,
-    currencyCode: String,
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (activeSlices.isEmpty()) {
             Text(
@@ -657,7 +534,6 @@ private fun CategoryLegendColumn(
             )
         } else {
             activeSlices.forEach { item ->
-                val sliceColor = parseHexColor(item.category.colorHex)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -672,42 +548,25 @@ private fun CategoryLegendColumn(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(10.dp)
                                 .clip(CircleShape)
-                                .background(sliceColor)
+                                .background(parseHexColor(item.category.colorHex))
                         )
-                        Column {
-                            Text(
-                                text = item.category.name,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = LedgerFormatting.formatCents(item.spentCents, currencyCode),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(7.dp),
-                        color = sliceColor.copy(alpha = 0.14f)
-                    ) {
                         Text(
-                            text = "${(item.shareFraction * 100f).roundToInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = sliceColor,
+                            text = item.category.name,
+                            style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Text(
+                        text = "${(item.shareFraction * 100f).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -718,8 +577,6 @@ private fun CategoryLegendColumn(
 private fun MetricTile(
     label: String,
     value: String,
-    icon: ImageVector,
-    accent: Color,
     modifier: Modifier = Modifier
 ) {
     VaultCard(modifier = modifier) {
@@ -727,37 +584,18 @@ private fun MetricTile(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(VaultSpacing.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    modifier = Modifier.size(28.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    color = accent.copy(alpha = 0.14f)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             FittedAmountText(
                 text = value,
-                baseFontSize = 20.sp,
+                baseFontSize = 19.sp,
                 minFontSize = 14.sp
             )
         }
@@ -768,56 +606,42 @@ private fun MetricTile(
 private fun SpendingDonutChart(
     slices: List<CategoryAnalytics>,
     totalLabel: String,
-    revealProgress: Float,
     modifier: Modifier = Modifier
 ) {
-    val emptyTrack = VaultTheme.colors.surfaceElevated
-    val innerGuide = VaultTheme.colors.borderSubtle
+    val emptyTrack = MaterialTheme.colorScheme.surfaceVariant
     val active = slices.filter { it.spentCents > 0L }
 
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokeWidth = 18.dp.toPx()
+            val strokeWidth = 20.dp.toPx()
             val inset = strokeWidth / 2f
             val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
             val topLeft = Offset(inset, inset)
 
-            // Subtle inner perimeter ring for institutional gauge precision
-            drawCircle(
-                color = innerGuide.copy(alpha = 0.6f),
-                radius = (size.minDimension / 2f) - strokeWidth - 5.dp.toPx(),
-                style = Stroke(width = 1.dp.toPx())
-            )
-
-            // Background full track
-            drawArc(
-                color = emptyTrack,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokeWidth)
-            )
-
-            if (active.isNotEmpty()) {
+            if (active.isEmpty()) {
+                drawArc(
+                    color = emptyTrack,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokeWidth)
+                )
+            } else {
                 var startAngle = -90f
-                val gapDeg = if (active.size > 1) 3f else 0f
                 active.forEach { slice ->
-                    val rawSweep = (slice.shareFraction * 360f * revealProgress).coerceAtLeast(if (revealProgress > 0.05f) 3f else 0f)
-                    val sweep = (rawSweep - gapDeg).coerceAtLeast(if (rawSweep > 0f) 1.5f else 0f)
-                    if (sweep > 0f) {
-                        drawArc(
-                            color = parseHexColor(slice.category.colorHex),
-                            startAngle = startAngle,
-                            sweepAngle = sweep,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
-                        )
-                    }
-                    startAngle += rawSweep
+                    val sweep = (slice.shareFraction * 360f).coerceAtLeast(4f)
+                    drawArc(
+                        color = parseHexColor(slice.category.colorHex),
+                        startAngle = startAngle,
+                        sweepAngle = (sweep - 2f).coerceAtLeast(2f),
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeWidth, cap = StrokeCap.Butt)
+                    )
+                    startAngle += sweep
                 }
             }
         }
@@ -829,13 +653,12 @@ private fun SpendingDonutChart(
                 text = "TOTAL",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                letterSpacing = 0.8.sp,
                 maxLines = 1,
                 softWrap = false
             )
             FittedAmountText(
                 text = totalLabel,
-                baseFontSize = 15.sp,
+                baseFontSize = 14.sp,
                 minFontSize = 11.sp,
                 textAlign = TextAlign.Center
             )
@@ -847,59 +670,32 @@ private fun SpendingDonutChart(
 private fun DailyVelocityBarChart(
     points: List<DailySpendPoint>,
     barColor: Color,
-    peakBarColor: Color,
     trackColor: Color,
-    gridColor: Color,
-    revealProgress: Float,
     modifier: Modifier = Modifier
 ) {
     val maxAmount = (points.maxOfOrNull { it.amountCents } ?: 0L).coerceAtLeast(1L)
 
     Canvas(modifier = modifier) {
         if (points.isEmpty()) return@Canvas
-
-        // Subtle horizontal dashed gridlines
-        val dashEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-        listOf(0.25f, 0.5f, 0.75f).forEach { frac ->
-            val y = size.height * frac
-            drawLine(
-                color = gridColor.copy(alpha = 0.65f),
-                start = Offset(0f, y),
-                end = Offset(size.width, y),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = dashEffect
-            )
-        }
-
         val gap = 3.dp.toPx()
-        val barWidth = ((size.width - gap * (points.size - 1)) / points.size).coerceAtLeast(2.5.dp.toPx())
-        val radius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-
+        val barWidth = ((size.width - gap * (points.size - 1)) / points.size).coerceAtLeast(2.dp.toPx())
         points.forEachIndexed { idx, pt ->
             val x = idx * (barWidth + gap)
             drawRoundRect(
-                color = trackColor.copy(alpha = 0.55f),
+                color = trackColor,
                 topLeft = Offset(x, 0f),
                 size = Size(barWidth, size.height),
-                cornerRadius = radius
+                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
             )
             if (pt.amountCents > 0L) {
                 val frac = (pt.amountCents.toFloat() / maxAmount.toFloat()).coerceIn(0.08f, 1f)
-                val barHeight = size.height * frac * revealProgress
-                val isPeak = pt.amountCents == maxAmount && maxAmount > 1L
-                val topColor = if (isPeak) peakBarColor else barColor
-                if (barHeight > 0f) {
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(topColor, topColor.copy(alpha = 0.62f)),
-                            startY = size.height - barHeight,
-                            endY = size.height
-                        ),
-                        topLeft = Offset(x, size.height - barHeight),
-                        size = Size(barWidth, barHeight),
-                        cornerRadius = radius
-                    )
-                }
+                val barHeight = size.height * frac
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset(x, size.height - barHeight),
+                    size = Size(barWidth, barHeight),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                )
             }
         }
     }

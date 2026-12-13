@@ -47,18 +47,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,7 +65,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -87,43 +81,26 @@ import com.example.data.BudgetAlert
 import com.example.data.BudgetAlertSeverity
 import com.example.security.TotpManager
 import com.example.ui.SensitiveAction
-import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MonoFontFamily
-import com.example.ui.theme.VaultTheme
 import kotlinx.coroutines.delay
-import kotlin.math.abs
 
 /**
  * Standardized VaultLedger spacing, radius, and sizing design tokens.
  */
 object VaultSpacing {
     val ScreenHorizontal: Dp = 16.dp
-    val ScreenVertical: Dp = 14.dp
+    val ScreenVertical: Dp = 12.dp
     val CardPadding: Dp = 16.dp
-    val CardPaddingHero: Dp = 20.dp
-    val SectionGap: Dp = 16.dp
+    val CardPaddingHero: Dp = 18.dp
+    val SectionGap: Dp = 14.dp
     val ElementGap: Dp = 10.dp
     val CompactGap: Dp = 8.dp
     val ButtonMinHeight: Dp = 48.dp
     val PrimaryCtaMinHeight: Dp = 52.dp
-    val BottomClearance: Dp = 92.dp
+    val BottomClearance: Dp = 84.dp
     val ButtonCornerRadius: Dp = 14.dp
-    val InputCornerRadius: Dp = 14.dp
-    val ButtonContentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+    val ButtonContentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
 }
-
-val VaultInputShape = RoundedCornerShape(VaultSpacing.InputCornerRadius)
-
-@Composable
-fun vaultTextFieldColors(): TextFieldColors = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = MaterialTheme.colorScheme.primary,
-    unfocusedBorderColor = VaultTheme.colors.borderStrong,
-    focusedContainerColor = MaterialTheme.colorScheme.surface,
-    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-    focusedLabelColor = MaterialTheme.colorScheme.primary,
-    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-    cursorColor = MaterialTheme.colorScheme.primary
-)
 
 val CategoryIconOptions: List<Pair<String, ImageVector>> = listOf(
     "restaurant" to Icons.Filled.Restaurant,
@@ -142,11 +119,11 @@ val CategoryIconOptions: List<Pair<String, ImageVector>> = listOf(
 )
 
 val CategoryColorHexOptions: List<String> = listOf(
-    "#36C98F",
-    "#138A62",
-    "#5EA2FF",
-    "#F2B94B",
-    "#F16B70",
+    "#10B981",
+    "#34D399",
+    "#60A5FA",
+    "#F59E0B",
+    "#FB7185",
     "#A78BFA",
     "#2DD4BF",
     "#F97316"
@@ -156,7 +133,7 @@ fun categoryIconFor(key: String): ImageVector {
     return CategoryIconOptions.firstOrNull { it.first == key }?.second ?: Icons.Filled.Category
 }
 
-fun parseHexColor(hex: String, fallback: Color = Color(0xFF36C98F)): Color {
+fun parseHexColor(hex: String, fallback: Color = Color(0xFF10B981)): Color {
     return runCatching {
         val cleaned = hex.removePrefix("#")
         Color(android.graphics.Color.parseColor("#$cleaned"))
@@ -167,19 +144,16 @@ fun parseHexColor(hex: String, fallback: Color = Color(0xFF36C98F)): Color {
 fun VaultCard(
     modifier: Modifier = Modifier,
     accentBorder: Color? = null,
-    elevated: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val vaultColors = VaultTheme.colors
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
-        color = if (elevated) vaultColors.surfaceElevated else MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        shadowElevation = if (vaultColors.isDark) 0.dp else 1.dp,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
         border = BorderStroke(
             width = 1.dp,
-            color = accentBorder ?: vaultColors.borderSubtle
+            color = accentBorder ?: MaterialTheme.colorScheme.outlineVariant
         )
     ) {
         content()
@@ -198,19 +172,12 @@ fun VaultPrimaryButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     minHeight: Dp = VaultSpacing.ButtonMinHeight,
-    colors: ButtonColors = ButtonDefaults.buttonColors(
-        containerColor = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary
-    )
+    colors: ButtonColors = ButtonDefaults.buttonColors()
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
         colors = colors,
-        elevation = ButtonDefaults.buttonElevation(
-            defaultElevation = 0.dp,
-            pressedElevation = 0.dp
-        ),
         shape = RoundedCornerShape(VaultSpacing.ButtonCornerRadius),
         contentPadding = VaultSpacing.ButtonContentPadding,
         modifier = modifier.heightIn(min = minHeight)
@@ -221,58 +188,12 @@ fun VaultPrimaryButton(
                 contentDescription = null,
                 modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.width(7.dp))
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Text(
             text = text,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center
-        )
-    }
-}
-
-/**
- * Subtle emerald-tinted secondary CTA button for high-polish fintech actions.
- */
-@Composable
-fun VaultTonalButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    icon: ImageVector? = null,
-    enabled: Boolean = true,
-    minHeight: Dp = VaultSpacing.ButtonMinHeight,
-    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
-    contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer
-) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = containerColor,
-            contentColor = contentColor
-        ),
-        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp),
-        shape = RoundedCornerShape(VaultSpacing.ButtonCornerRadius),
-        contentPadding = VaultSpacing.ButtonContentPadding,
-        modifier = modifier.heightIn(min = minHeight)
-    ) {
-        if (icon != null) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(modifier = Modifier.width(7.dp))
-        }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
@@ -292,8 +213,8 @@ fun VaultOutlinedButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     minHeight: Dp = VaultSpacing.ButtonMinHeight,
-    borderColor: Color = VaultTheme.colors.borderStrong,
-    contentColor: Color = MaterialTheme.colorScheme.onSurface
+    borderColor: Color = MaterialTheme.colorScheme.outline,
+    contentColor: Color = MaterialTheme.colorScheme.primary
 ) {
     OutlinedButton(
         onClick = onClick,
@@ -310,7 +231,7 @@ fun VaultOutlinedButton(
                 contentDescription = null,
                 modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.width(7.dp))
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Text(
             text = text,
@@ -321,201 +242,6 @@ fun VaultOutlinedButton(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
         )
-    }
-}
-
-/**
- * Institutional pill filter chip with consistent emerald selection state.
- */
-@Composable
-fun VaultFilterChip(
-    selected: Boolean,
-    onClick: () -> Unit,
-    label: String,
-    modifier: Modifier = Modifier,
-    leadingIcon: @Composable (() -> Unit)? = null
-) {
-    val vaultColors = VaultTheme.colors
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        leadingIcon = leadingIcon,
-        shape = RoundedCornerShape(12.dp),
-        colors = FilterChipDefaults.filterChipColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            selectedLeadingIconColor = MaterialTheme.colorScheme.primary
-        ),
-        border = FilterChipDefaults.filterChipBorder(
-            enabled = true,
-            selected = selected,
-            borderColor = vaultColors.borderSubtle,
-            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-            borderWidth = 1.dp,
-            selectedBorderWidth = 1.dp
-        ),
-        label = {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        modifier = modifier
-    )
-}
-
-/**
- * Consistent monogram avatar for Friends, Splits, and Vault profile surfaces.
- */
-@Composable
-fun VaultAvatar(
-    name: String,
-    size: Dp = 42.dp,
-    accentColor: Color? = null,
-    modifier: Modifier = Modifier
-) {
-    val palette = listOf(
-        MaterialTheme.colorScheme.primary,
-        VaultTheme.colors.info,
-        Color(0xFFA78BFA),
-        Color(0xFF2DD4BF),
-        VaultTheme.colors.warning
-    )
-    val resolvedAccent = accentColor ?: palette[abs(name.hashCode()) % palette.size]
-    val initials = remember(name) {
-        val parts = name.trim().split(" ").filter { it.isNotBlank() }
-        when {
-            parts.size >= 2 -> "${parts[0].first()}${parts[1].first()}".uppercase()
-            parts.size == 1 -> parts[0].take(2).uppercase()
-            else -> "VL"
-        }
-    }
-    Surface(
-        modifier = modifier.size(size),
-        shape = RoundedCornerShape(size * 0.34f),
-        color = resolvedAccent.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, resolvedAccent.copy(alpha = 0.32f))
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = initials,
-                fontFamily = DisplayFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = (size.value * 0.34f).sp,
-                color = resolvedAccent,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
-    }
-}
-
-/**
- * Clean semantic status badge pill used across Overview, Splits, Lending, and Security screens.
- */
-@Composable
-fun VaultStatusBadge(
-    label: String,
-    tint: Color,
-    containerColor: Color = tint.copy(alpha = 0.13f),
-    icon: ImageVector? = null,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
-        color = containerColor,
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.28f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(12.dp)
-                )
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = tint,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-/**
- * Reusable empty-state card with crisp visual hierarchy and optional action button.
- */
-@Composable
-fun VaultEmptyStateCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-    actionLabel: String? = null,
-    onActionClick: (() -> Unit)? = null
-) {
-    VaultCard(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Surface(
-                modifier = Modifier.size(52.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            if (actionLabel != null && onActionClick != null) {
-                Spacer(modifier = Modifier.height(4.dp))
-                VaultPrimaryButton(
-                    text = actionLabel,
-                    onClick = onActionClick,
-                    minHeight = 44.dp
-                )
-            }
-        }
     }
 }
 
@@ -556,7 +282,7 @@ fun ResponsiveButtonPair(
 }
 
 /**
- * Scales tabular display financial values cleanly so long amounts never wrap or break card layouts.
+ * Scales monospace financial values cleanly so long amounts never wrap or break card layouts.
  */
 @Composable
 fun FittedAmountText(
@@ -577,12 +303,10 @@ fun FittedAmountText(
     Text(
         text = text,
         style = TextStyle(
-            fontFamily = DisplayFontFamily,
+            fontFamily = MonoFontFamily,
             fontWeight = fontWeight,
             fontSize = computedSize,
-            lineHeight = (computedSize.value * 1.15f).sp,
-            letterSpacing = (-0.5).sp,
-            fontFeatureSettings = "tnum"
+            lineHeight = (computedSize.value * 1.18f).sp
         ),
         color = color,
         maxLines = 1,
@@ -596,7 +320,6 @@ fun FittedAmountText(
 @Composable
 fun VaultSectionHeader(
     title: String,
-    subtitle: String? = null,
     trailing: @Composable (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -605,29 +328,16 @@ fun VaultSectionHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
+                .padding(end = 8.dp)
+        )
         trailing?.invoke()
     }
 }
@@ -641,7 +351,7 @@ fun SecurityPill(
     Surface(
         shape = CircleShape,
         color = tint.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.34f))
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.35f))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -673,21 +383,15 @@ fun BudgetAlertBanner(
     modifier: Modifier = Modifier
 ) {
     val isExceeded = alert.severity == BudgetAlertSeverity.EXCEEDED
-    val vaultColors = VaultTheme.colors
     val containerColor = if (isExceeded) {
         MaterialTheme.colorScheme.errorContainer
     } else {
-        vaultColors.warningContainer
+        MaterialTheme.colorScheme.secondaryContainer
     }
     val contentColor = if (isExceeded) {
         MaterialTheme.colorScheme.onErrorContainer
     } else {
-        vaultColors.onWarningContainer
-    }
-    val accentColor = if (isExceeded) {
-        MaterialTheme.colorScheme.error
-    } else {
-        vaultColors.warning
+        MaterialTheme.colorScheme.onSecondaryContainer
     }
 
     Surface(
@@ -696,7 +400,7 @@ fun BudgetAlertBanner(
             .testTag("budget_alert_banner"),
         shape = MaterialTheme.shapes.medium,
         color = containerColor,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.38f))
+        border = BorderStroke(1.dp, contentColor.copy(alpha = 0.3f))
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -705,15 +409,15 @@ fun BudgetAlertBanner(
             Box(
                 modifier = Modifier
                     .size(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accentColor.copy(alpha = 0.16f)),
+                    .clip(CircleShape)
+                    .background(contentColor.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Filled.Warning,
                     contentDescription = "Budget Alert",
-                    tint = accentColor,
-                    modifier = Modifier.size(19.dp)
+                    tint = contentColor,
+                    modifier = Modifier.size(20.dp)
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
@@ -730,7 +434,7 @@ fun BudgetAlertBanner(
                 Text(
                     text = alert.message,
                     style = MaterialTheme.typography.bodySmall,
-                    color = contentColor.copy(alpha = 0.88f)
+                    color = contentColor.copy(alpha = 0.9f)
                 )
             }
         }
@@ -750,7 +454,7 @@ fun VaultKeyLockedBanner(
             .testTag("vault_key_locked_banner"),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.errorContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.42f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f))
     ) {
         Column(
             modifier = Modifier.padding(VaultSpacing.CardPadding),
@@ -763,14 +467,14 @@ fun VaultKeyLockedBanner(
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.16f)),
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Lock,
                         contentDescription = "Vault encryption key locked",
-                        tint = MaterialTheme.colorScheme.error,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -787,7 +491,7 @@ fun VaultKeyLockedBanner(
                     Text(
                         text = reason,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
+                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.92f)
                     )
                 }
             }
@@ -815,10 +519,10 @@ fun VaultScreenLoadingSkeleton(
 ) {
     val transition = rememberInfiniteTransition(label = "vault_skeleton_pulse")
     val pulseAlpha by transition.animateFloat(
-        initialValue = 0.30f,
-        targetValue = 0.68f,
+        initialValue = 0.35f,
+        targetValue = 0.72f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900),
+            animation = tween(durationMillis = 850),
             repeatMode = RepeatMode.Reverse
         ),
         label = "vault_skeleton_alpha"
@@ -835,31 +539,23 @@ fun VaultScreenLoadingSkeleton(
             .testTag("vault_loading_skeleton"),
         verticalArrangement = Arrangement.spacedBy(VaultSpacing.SectionGap)
     ) {
+        // Hero placeholder card
         VaultCard {
             Column(
                 modifier = Modifier.padding(VaultSpacing.CardPaddingHero),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .width(96.dp)
-                            .height(22.dp)
-                            .clip(CircleShape)
-                            .background(shimmerColor)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .width(78.dp)
-                            .height(22.dp)
-                            .clip(CircleShape)
-                            .background(shimmerColor)
-                    )
-                }
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.62f)
-                        .height(38.dp)
+                        .fillMaxWidth(0.45f)
+                        .height(18.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(shimmerColor)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.65f)
+                        .height(34.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(shimmerColor)
                 )
@@ -892,6 +588,7 @@ fun VaultScreenLoadingSkeleton(
             }
         }
 
+        // List row placeholder cards
         repeat(cardCount) {
             VaultCard {
                 Row(
@@ -913,14 +610,14 @@ fun VaultScreenLoadingSkeleton(
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(0.58f)
-                                .height(15.dp)
+                                .fillMaxWidth(0.6f)
+                                .height(16.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(shimmerColor)
                         )
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth(0.36f)
+                                .fillMaxWidth(0.4f)
                                 .height(12.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(shimmerColor)
@@ -928,7 +625,7 @@ fun VaultScreenLoadingSkeleton(
                     }
                     Box(
                         modifier = Modifier
-                            .width(68.dp)
+                            .width(64.dp)
                             .height(18.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(shimmerColor)
@@ -962,29 +659,17 @@ fun TwoFactorChallengeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = MaterialTheme.shapes.extraLarge,
         icon = {
-            Surface(
-                modifier = Modifier.size(48.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.VerifiedUser,
-                        contentDescription = "Two-Factor Verification",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
+            Icon(
+                imageVector = Icons.Filled.VerifiedUser,
+                contentDescription = "Two-Factor Verification",
+                tint = MaterialTheme.colorScheme.primary
+            )
         },
         title = {
             Text(
                 text = "2FA Verification",
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
         },
@@ -994,14 +679,13 @@ fun TwoFactorChallengeDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Confirm your 6-digit authenticator token before proceeding:",
+                    text = "Confirm your 6-digit authenticator code before proceeding:",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = VaultTheme.colors.surfaceElevated,
-                    border = BorderStroke(1.dp, VaultTheme.colors.borderSubtle)
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     Text(
                         text = action.label,
@@ -1013,61 +697,45 @@ fun TwoFactorChallengeDialog(
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Shield,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "TOTP: ${liveCode.chunked(3).joinToString(" ")}",
-                                    fontFamily = MonoFontFamily,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Filled.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
                             Text(
-                                text = "${secondsLeft}s",
+                                text = "TOTP: ${liveCode.chunked(3).joinToString(" ")}",
                                 fontFamily = MonoFontFamily,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        LinearProgressIndicator(
-                            progress = { (secondsLeft / 30f).coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                            strokeCap = StrokeCap.Round
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "${secondsLeft}s",
+                            fontFamily = MonoFontFamily,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -1081,8 +749,6 @@ fun TwoFactorChallengeDialog(
                     label = { Text("6-Digit Code") },
                     placeholder = { Text("000000") },
                     singleLine = true,
-                    shape = VaultInputShape,
-                    colors = vaultTextFieldColors(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     isError = localError != null,
                     supportingText = localError?.let { msg -> { Text(msg) } },
