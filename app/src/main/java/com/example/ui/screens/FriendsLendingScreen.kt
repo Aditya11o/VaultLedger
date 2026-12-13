@@ -2,8 +2,10 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -22,7 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -39,7 +40,6 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +55,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -72,13 +74,20 @@ import com.example.ui.VaultUiState
 import com.example.ui.components.FittedAmountText
 import com.example.ui.components.ResponsiveButtonPair
 import com.example.ui.components.SecurityPill
+import com.example.ui.components.VaultAvatar
 import com.example.ui.components.VaultCard
+import com.example.ui.components.VaultEmptyStateCard
+import com.example.ui.components.VaultFilterChip
+import com.example.ui.components.VaultInputShape
 import com.example.ui.components.VaultOutlinedButton
 import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultScreenLoadingSkeleton
 import com.example.ui.components.VaultSectionHeader
 import com.example.ui.components.VaultSpacing
+import com.example.ui.components.VaultStatusBadge
+import com.example.ui.components.vaultTextFieldColors
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.VaultTheme
 import kotlin.math.abs
 
 @Composable
@@ -167,6 +176,7 @@ private fun FriendsDashboardListView(
     onShareInvite: (SharedLendingLedger) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val vaultColors = VaultTheme.colors
     val perspectives = ledgers.map { LendingBalanceEngine.viewerPerspective(it, viewerUid) }
     val totalLendTimes = perspectives.sumOf { it.viewerLendCount }
     val totalBorrowTimes = perspectives.sumOf { it.viewerBorrowCount }
@@ -180,126 +190,145 @@ private fun FriendsDashboardListView(
         ),
         verticalArrangement = Arrangement.spacedBy(VaultSpacing.SectionGap)
     ) {
-        // Summary Hero Card
-        item {
-            VaultCard(accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)) {
-                Column(
-                    modifier = Modifier.padding(VaultSpacing.CardPaddingHero),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
+        // Obsidian Lending Net Position Hero Card
+        item(key = "lending_hero_card") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = vaultColors.heroStart,
+                border = BorderStroke(1.dp, vaultColors.heroBorder)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(vaultColors.heroStart, vaultColors.heroMid, vaultColors.heroEnd),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
+                            )
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(vaultColors.heroAccent.copy(alpha = 0.18f), Color.Transparent),
+                                center = Offset(size.width * 0.88f, size.height * 0.14f),
+                                radius = size.width * 0.6f
+                            ),
+                            center = Offset(size.width * 0.88f, size.height * 0.14f),
+                            radius = size.width * 0.6f
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.padding(VaultSpacing.CardPaddingHero),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Text(
-                                text = "Friend Lending Net Position",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            FittedAmountText(
-                                text = LedgerFormatting.formatSignedCents(netTotalCents, currencyCode),
-                                baseFontSize = 28.sp,
-                                minFontSize = 18.sp,
-                                color = when {
-                                    netTotalCents > 0 -> MaterialTheme.colorScheme.primary
-                                    netTotalCents < 0 -> MaterialTheme.colorScheme.error
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        }
-                        SecurityPill(
-                            label = "${ledgers.size} Shared",
-                            icon = Icons.Filled.Group
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min),
-                        horizontalArrangement = Arrangement.spacedBy(VaultSpacing.ElementGap)
-                    ) {
-                        CountStatChip(
-                            label = "Times Lent",
-                            countText = "${totalLendTimes}x",
-                            accent = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                        CountStatChip(
-                            label = "Times Borrowed",
-                            countText = "${totalBorrowTimes}x",
-                            accent = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
-
-                    ResponsiveButtonPair(
-                        first = { btnModifier ->
-                            VaultPrimaryButton(
-                                text = "New Board",
-                                icon = Icons.Filled.Add,
-                                onClick = onOpenCreate,
-                                modifier = btnModifier.testTag("create_shared_ledger_button")
-                            )
-                        },
-                        second = { btnModifier ->
-                            VaultOutlinedButton(
-                                text = "Join Invite",
-                                icon = Icons.Filled.GroupAdd,
-                                onClick = onOpenJoin,
-                                modifier = btnModifier.testTag("join_shared_ledger_button")
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "LENDING NET POSITION",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = vaultColors.heroTextSecondary,
+                                    letterSpacing = 1.0.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                FittedAmountText(
+                                    text = LedgerFormatting.formatSignedCents(netTotalCents, currencyCode),
+                                    baseFontSize = 32.sp,
+                                    minFontSize = 20.sp,
+                                    color = when {
+                                        netTotalCents > 0 -> Color(0xFF36C98F)
+                                        netTotalCents < 0 -> Color(0xFFF16B70)
+                                        else -> vaultColors.heroTextPrimary
+                                    }
+                                )
+                            }
+                            SecurityPill(
+                                label = "${ledgers.size} Shared",
+                                icon = Icons.Filled.Group,
+                                tint = Color(0xFF36C98F)
                             )
                         }
-                    )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(VaultSpacing.ElementGap)
+                        ) {
+                            HeroCountTile(
+                                label = "Times Lent",
+                                countText = "${totalLendTimes}x",
+                                accent = Color(0xFF36C98F),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                            HeroCountTile(
+                                label = "Times Borrowed",
+                                countText = "${totalBorrowTimes}x",
+                                accent = Color(0xFFF2B94B),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+
+                        ResponsiveButtonPair(
+                            first = { btnModifier ->
+                                VaultPrimaryButton(
+                                    text = "New Board",
+                                    icon = Icons.Filled.Add,
+                                    onClick = onOpenCreate,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF36C98F),
+                                        contentColor = Color(0xFF042619)
+                                    ),
+                                    modifier = btnModifier.testTag("create_shared_ledger_button")
+                                )
+                            },
+                            second = { btnModifier ->
+                                VaultOutlinedButton(
+                                    text = "Join Invite",
+                                    icon = Icons.Filled.GroupAdd,
+                                    onClick = onOpenJoin,
+                                    borderColor = Color.White.copy(alpha = 0.24f),
+                                    contentColor = vaultColors.heroTextPrimary,
+                                    modifier = btnModifier.testTag("join_shared_ledger_button")
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }
 
         if (ledgers.isEmpty()) {
-            item {
-                VaultCard {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Group,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Text(
-                            text = "Collaborate With Friends",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            text = "Create a shared lending dashboard to track how many times you lent or borrowed money, share an invite code, and get automatic settlement reminders.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
+            item(key = "empty_lending_boards") {
+                VaultEmptyStateCard(
+                    icon = Icons.Filled.Group,
+                    title = "Collaborate With Friends",
+                    subtitle = "Create a shared lending dashboard to track lend/borrow history, share an invite code, and receive automatic settlement reminders.",
+                    actionLabel = "Create Lending Board",
+                    onActionClick = onOpenCreate
+                )
             }
         } else {
+            item(key = "lending_boards_header") {
+                VaultSectionHeader(
+                    title = "Shared Lending Boards",
+                    subtitle = "Tap any board to record activity or settle"
+                )
+            }
             items(ledgers, key = { it.id }) { ledger ->
                 SharedLedgerCard(
                     ledger = ledger,
@@ -315,12 +344,50 @@ private fun FriendsDashboardListView(
 }
 
 @Composable
+private fun HeroCountTile(
+    label: String,
+    countText: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.11f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            FittedAmountText(
+                text = countText,
+                baseFontSize = 20.sp,
+                minFontSize = 15.sp,
+                color = accent
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color(0xFF9BA7B8),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun SharedLedgerCard(
     ledger: SharedLendingLedger,
     viewerUid: String,
     onClick: () -> Unit,
     onShareInvite: () -> Unit
 ) {
+    val vaultColors = VaultTheme.colors
     val perspective = LendingBalanceEngine.viewerPerspective(ledger, viewerUid)
     val isReminderDue = !ledger.isArchived &&
         ledger.netBalanceCents != 0L &&
@@ -329,48 +396,56 @@ private fun SharedLedgerCard(
     val fontScale = LocalDensity.current.fontScale
 
     VaultCard(
-        accentBorder = if (isReminderDue) MaterialTheme.colorScheme.secondary else null,
+        accentBorder = if (isReminderDue) vaultColors.warning.copy(alpha = 0.55f) else null,
         modifier = Modifier
             .clickable(onClick = onClick)
             .testTag("shared_ledger_card_${ledger.id}")
     ) {
         Column(
             modifier = Modifier.padding(VaultSpacing.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text(
-                        text = ledger.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    VaultAvatar(
+                        name = perspective.counterpartyName,
+                        size = 42.dp
                     )
-                    Text(
-                        text = "With ${perspective.counterpartyName} · ${ledger.memberUids.size} collaborator${if (ledger.memberUids.size > 1) "s" else ""}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = ledger.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "With ${perspective.counterpartyName} · ${ledger.memberUids.size} collaborator${if (ledger.memberUids.size > 1) "s" else ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onShareInvite,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Share,
-                        contentDescription = "Share invite code ${ledger.inviteCode}"
+                        contentDescription = "Share invite code ${ledger.inviteCode}",
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -447,24 +522,12 @@ private fun SharedLedgerCard(
             }
 
             if (isReminderDue) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.NotificationsActive,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "Settlement reminder due · Tap to reconcile",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.secondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                VaultStatusBadge(
+                    label = "Settlement reminder due · Tap to reconcile",
+                    icon = Icons.Filled.NotificationsActive,
+                    tint = vaultColors.warning,
+                    containerColor = vaultColors.warningContainer
+                )
             }
         }
     }
@@ -478,10 +541,12 @@ private fun LedgerCountBadge(
     horizontalAlignment: Alignment.Horizontal,
     modifier: Modifier = Modifier
 ) {
+    val vaultColors = VaultTheme.colors
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant
+        color = vaultColors.surfaceElevated,
+        border = BorderStroke(1.dp, vaultColors.borderSubtle)
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -524,6 +589,7 @@ private fun SharedLedgerDetailView(
     onShareText: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val vaultColors = VaultTheme.colors
     val perspective = LendingBalanceEngine.viewerPerspective(ledger, viewerUid)
     var activeEntryModal by remember { mutableStateOf<String?>(null) }
 
@@ -535,7 +601,7 @@ private fun SharedLedgerDetailView(
         ),
         verticalArrangement = Arrangement.spacedBy(VaultSpacing.SectionGap)
     ) {
-        item {
+        item(key = "ledger_detail_topbar") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -545,18 +611,25 @@ private fun SharedLedgerDetailView(
                     modifier = Modifier
                         .weight(1f)
                         .padding(end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("ledger_detail_back")
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, vaultColors.borderSubtle)
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to dashboards"
-                        )
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("ledger_detail_back")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to dashboards"
+                            )
+                        }
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -575,27 +648,37 @@ private fun SharedLedgerDetailView(
                         )
                     }
                 }
-                IconButton(
-                    onClick = {
-                        onShareText(
-                            "VaultLedger Reminder (${ledger.title}): ${perspective.directionLabel} (${LedgerFormatting.formatCents(abs(perspective.viewerNetBalanceCents), ledger.currencyCode)}). Lent ${perspective.viewerLendCount}x, Borrowed ${perspective.viewerBorrowCount}x. Join code: ${ledger.inviteCode}"
-                        )
-                    },
-                    modifier = Modifier.size(48.dp)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, vaultColors.borderSubtle)
                 ) {
-                    Icon(Icons.Filled.Share, contentDescription = "Share settlement reminder")
+                    IconButton(
+                        onClick = {
+                            onShareText(
+                                "VaultLedger Reminder (${ledger.title}): ${perspective.directionLabel} (${LedgerFormatting.formatCents(abs(perspective.viewerNetBalanceCents), ledger.currencyCode)}). Lent ${perspective.viewerLendCount}x, Borrowed ${perspective.viewerBorrowCount}x. Join code: ${ledger.inviteCode}"
+                            )
+                        },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Share,
+                            contentDescription = "Share settlement reminder",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
 
         // Balance + Frequency Counter Card
-        item {
-            VaultCard(accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) {
+        item(key = "ledger_detail_hero") {
+            VaultCard(accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)) {
                 Column(
                     modifier = Modifier.padding(VaultSpacing.CardPaddingHero),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = perspective.detailDirectionLabel,
                             style = MaterialTheme.typography.labelLarge,
@@ -605,8 +688,8 @@ private fun SharedLedgerDetailView(
                         )
                         FittedAmountText(
                             text = LedgerFormatting.formatCents(abs(perspective.viewerNetBalanceCents), ledger.currencyCode),
-                            baseFontSize = 32.sp,
-                            minFontSize = 20.sp,
+                            baseFontSize = 34.sp,
+                            minFontSize = 22.sp,
                             color = when {
                                 perspective.viewerNetBalanceCents > 0L -> MaterialTheme.colorScheme.primary
                                 perspective.viewerNetBalanceCents < 0L -> MaterialTheme.colorScheme.error
@@ -632,7 +715,7 @@ private fun SharedLedgerDetailView(
                         CountStatChip(
                             label = "Borrowed",
                             countText = "${perspective.viewerBorrowCount}x",
-                            accent = MaterialTheme.colorScheme.secondary,
+                            accent = vaultColors.warning,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -640,7 +723,7 @@ private fun SharedLedgerDetailView(
                         CountStatChip(
                             label = "Settled",
                             countText = "${perspective.settledCount}x",
-                            accent = MaterialTheme.colorScheme.tertiary,
+                            accent = vaultColors.info,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -674,8 +757,8 @@ private fun SharedLedgerDetailView(
                                 icon = Icons.Filled.CheckCircle,
                                 onClick = { activeEntryModal = "settlement" },
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondary,
-                                    contentColor = MaterialTheme.colorScheme.onSecondary
+                                    containerColor = vaultColors.info,
+                                    contentColor = Color.White
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -688,7 +771,7 @@ private fun SharedLedgerDetailView(
         }
 
         // Automatic Settlement Reminder Cadence Card
-        item {
+        item(key = "ledger_reminder_cadence") {
             VaultCard {
                 Column(
                     modifier = Modifier.padding(VaultSpacing.CardPadding),
@@ -698,12 +781,20 @@ private fun SharedLedgerDetailView(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.NotificationsActive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Surface(
+                            modifier = Modifier.size(30.dp),
+                            shape = RoundedCornerShape(9.dp),
+                            color = vaultColors.warningContainer
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = vaultColors.warning,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = "Automatic Settlement Reminders",
                             style = MaterialTheme.typography.titleSmall,
@@ -727,16 +818,10 @@ private fun SharedLedgerDetailView(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             listOf(3, 7, 14, 30).forEach { days ->
-                                FilterChip(
+                                VaultFilterChip(
                                     selected = ledger.reminderIntervalDays == days,
                                     onClick = { onUpdateReminderCadence(ledger, days) },
-                                    label = {
-                                        Text(
-                                            text = "Every ${days}d",
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
+                                    label = "Every ${days}d"
                                 )
                             }
                         }
@@ -746,7 +831,7 @@ private fun SharedLedgerDetailView(
         }
 
         // Audit Trail Header
-        item {
+        item(key = "ledger_activity_header") {
             VaultSectionHeader(
                 title = "Activity Log (${entries.size})",
                 trailing = if (!ledger.isArchived) {
@@ -761,7 +846,8 @@ private fun SharedLedgerDetailView(
                             Text(
                                 text = "Archive",
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -770,23 +856,20 @@ private fun SharedLedgerDetailView(
         }
 
         if (entries.isEmpty()) {
-            item {
-                VaultCard {
-                    Text(
-                        text = "No lend, borrow, or settlement entries yet. Record your first exchange above to start counting.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(VaultSpacing.CardPaddingHero)
-                    )
-                }
+            item(key = "empty_ledger_entries") {
+                VaultEmptyStateCard(
+                    icon = Icons.Filled.CheckCircle,
+                    title = "No Lending Activity Yet",
+                    subtitle = "Record your first lend, borrow, or settlement entry above to start tracking balances."
+                )
             }
         } else {
             items(entries, key = { it.id }) { entry ->
                 val (badgeLabel, badgeColor) = when (entry.entryType) {
                     "lend" -> "LENT" to MaterialTheme.colorScheme.primary
-                    "borrow" -> "BORROWED" to MaterialTheme.colorScheme.secondary
+                    "borrow" -> "BORROWED" to vaultColors.warning
                     "reversal" -> "REVERSED" to MaterialTheme.colorScheme.error
-                    else -> "SETTLED" to MaterialTheme.colorScheme.tertiary
+                    else -> "SETTLED" to vaultColors.info
                 }
                 val actorAttribution = LendingBalanceEngine.entryActorLabel(entry, viewerUid)
                 VaultCard {
@@ -801,26 +884,16 @@ private fun SharedLedgerDetailView(
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(end = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = badgeColor.copy(alpha = 0.16f)
-                                ) {
-                                    Text(
-                                        text = badgeLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = badgeColor,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
+                                VaultStatusBadge(
+                                    label = badgeLabel,
+                                    tint = badgeColor
+                                )
                                 Text(
                                     text = actorAttribution,
                                     style = MaterialTheme.typography.labelMedium,
@@ -889,8 +962,8 @@ private fun CountStatChip(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
-        color = accent.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.28f))
+        color = accent.copy(alpha = 0.11f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.25f))
     ) {
         Column(
             modifier = Modifier
@@ -928,10 +1001,13 @@ private fun CreateSharedLedgerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
         title = {
             Text(
                 text = "New Lending Dashboard",
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
             )
         },
         text = {
@@ -945,6 +1021,8 @@ private fun CreateSharedLedgerDialog(
                     label = { Text("Dashboard Title") },
                     placeholder = { Text("e.g. Weekend Trip, Coffee Tab") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("ledger_title_input")
@@ -955,20 +1033,26 @@ private fun CreateSharedLedgerDialog(
                     label = { Text("Friend's Name") },
                     placeholder = { Text("e.g. Maya Patel") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("ledger_friend_input")
                 )
-                Text("Settlement Reminder Cadence", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = "Settlement Reminder Cadence",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     listOf(3, 7, 14, 30).forEach { days ->
-                        FilterChip(
+                        VaultFilterChip(
                             selected = reminderDays == days,
                             onClick = { reminderDays = days },
-                            label = { Text("${days}d", maxLines = 1, softWrap = false) }
+                            label = "${days}d"
                         )
                     }
                 }
@@ -1000,10 +1084,13 @@ private fun JoinSharedLedgerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
         title = {
             Text(
                 text = "Join Shared Dashboard",
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
             )
         },
         text = {
@@ -1022,6 +1109,8 @@ private fun JoinSharedLedgerDialog(
                     label = { Text("Invite Code") },
                     placeholder = { Text("VL-7K9M2P4X8Q") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("join_invite_code_input")
@@ -1074,10 +1163,13 @@ private fun LendingEntryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
         title = {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1099,6 +1191,8 @@ private fun LendingEntryDialog(
                     label = { Text("Amount ($currencyCode)") },
                     placeholder = { Text(if (fractionDigits == 0) "0" else "0.00") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     isError = entryType == "settlement" &&
                         defaultAmountCents > 0L &&
                         (LedgerFormatting.parseAmountToMinorUnits(amountText, currencyCode) ?: 0L) > defaultAmountCents,
@@ -1132,6 +1226,8 @@ private fun LendingEntryDialog(
                     label = { Text("Memo / Reason") },
                     placeholder = { Text("e.g. Concert tickets, Dinner split") },
                     maxLines = 2,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("lending_note_input")

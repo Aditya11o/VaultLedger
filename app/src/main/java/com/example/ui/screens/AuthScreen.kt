@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,8 +28,10 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -37,21 +39,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.ui.components.SecurityPill
 import com.example.ui.components.VaultCard
 import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultSpacing
+import com.example.ui.theme.VaultTheme
 
 /**
  * Google Sign-In ONLY authentication entry screen for VaultLedger.
@@ -66,18 +67,12 @@ fun AuthScreen(
     onClearMessages: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val vaultColors = VaultTheme.colors
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.surface,
-                        MaterialTheme.colorScheme.background
-                    )
-                )
-            )
+            .background(MaterialTheme.colorScheme.background)
             .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("auth_screen")
     ) {
@@ -95,91 +90,153 @@ fun AuthScreen(
                     .widthIn(max = 540.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                // Hero Vault Banner
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(212.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                // Institutional Obsidian Brand Hero
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.extraLarge,
+                    color = vaultColors.heroStart,
+                    border = BorderStroke(1.dp, vaultColors.heroBorder)
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_vault_hero_1797013114847),
-                        contentDescription = "VaultLedger Obsidian Financial Security Vault",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color(0x550B1220),
-                                        Color(0xE00B1220)
-                                    )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colors = listOf(vaultColors.heroStart, vaultColors.heroMid, vaultColors.heroEnd),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
                                 )
                             )
-                    )
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        SecurityPill(
-                            label = "AES-256-GCM Zero-Knowledge",
-                            icon = Icons.Filled.Security,
-                            tint = Color(0xFF34D399)
-                        )
-                        Text(
-                            text = "VaultLedger",
-                            style = MaterialTheme.typography.headlineLarge,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Encrypted personal finance, on-device receipt OCR, and shared lending ledgers.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFCBD5E1)
-                        )
+                            val glowCenter = Offset(size.width * 0.88f, size.height * 0.22f)
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        vaultColors.heroAccent.copy(alpha = 0.26f),
+                                        Color.Transparent
+                                    ),
+                                    center = glowCenter,
+                                    radius = size.width * 0.62f
+                                ),
+                                radius = size.width * 0.62f,
+                                center = glowCenter
+                            )
+                            // Subtle architectural concentric vault rings
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.04f),
+                                radius = size.width * 0.34f,
+                                center = glowCenter,
+                                style = Stroke(width = 1.dp.toPx())
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.03f),
+                                radius = size.width * 0.52f,
+                                center = glowCenter,
+                                style = Stroke(width = 1.dp.toPx())
+                            )
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    modifier = Modifier.size(44.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = vaultColors.heroAccent.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, vaultColors.heroAccent.copy(alpha = 0.38f))
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Shield,
+                                            contentDescription = "VaultLedger Shield",
+                                            tint = vaultColors.heroAccent,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                SecurityPill(
+                                    label = "AES-256-GCM Zero-Knowledge",
+                                    icon = Icons.Filled.Security,
+                                    tint = vaultColors.heroAccent
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "VaultLedger",
+                                    style = MaterialTheme.typography.displayMedium,
+                                    color = vaultColors.heroTextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Encrypted personal finance, on-device receipt OCR, and real-time shared lending ledgers.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = vaultColors.heroTextSecondary
+                                )
+                            }
+                        }
                     }
                 }
 
                 // Google Sign-In Card
-                VaultCard(accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)) {
+                VaultCard(accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)) {
                     Column(
                         modifier = Modifier.padding(VaultSpacing.CardPaddingHero),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.VerifiedUser,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "Secure Sign-In",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Surface(
+                                modifier = Modifier.size(36.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = "Secure Sign-In",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Verified Google identity",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
                         Text(
-                            text = "Continue with your verified Google account to access your end-to-end encrypted vault. Your encryption keys remain isolated to your account on this device.",
+                            text = "Continue with your Google account to unlock your end-to-end encrypted vault. Your encryption keys remain isolated to your account on this device.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         if (!infoMessage.isNullOrBlank()) {
                             Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
                                 shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
@@ -197,6 +254,7 @@ fun AuthScreen(
                             Surface(
                                 color = MaterialTheme.colorScheme.errorContainer,
                                 shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
@@ -211,29 +269,39 @@ fun AuthScreen(
                         }
 
                         if (isSigningIn) {
-                            Row(
+                            Surface(
+                                shape = RoundedCornerShape(VaultSpacing.ButtonCornerRadius),
+                                color = vaultColors.surfaceElevated,
+                                border = BorderStroke(1.dp, vaultColors.borderSubtle),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 12.dp)
-                                    .testTag("auth_loading_indicator"),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .testTag("auth_loading_indicator")
                             ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Signing in with Google...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 14.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "Signing in with Google...",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         } else {
                             VaultPrimaryButton(
                                 text = "Continue with Google",
                                 icon = Icons.Filled.AccountCircle,
+                                minHeight = VaultSpacing.PrimaryCtaMinHeight,
                                 onClick = {
                                     onClearMessages()
                                     onContinueWithGoogle()
@@ -246,31 +314,39 @@ fun AuthScreen(
                     }
                 }
 
-                // Security Highlights
+                // Security Architecture Highlights
                 VaultCard {
                     Column(
                         modifier = Modifier.padding(VaultSpacing.CardPadding),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Text(
+                            text = "VAULT ARCHITECTURE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         AuthFeatureRow(
                             icon = Icons.Filled.Lock,
                             title = "End-to-End Encrypted Cloud Vault",
                             subtitle = "Amounts, merchants & notes are encrypted with AES-256-GCM before leaving your device."
                         )
+                        HorizontalDivider(color = vaultColors.borderSubtle)
                         AuthFeatureRow(
                             icon = Icons.Filled.DocumentScanner,
                             title = "Private On-Device Receipt OCR",
-                            subtitle = "Extract merchant, date & total offline via ML Kit with AES-256 encrypted local receipt storage."
+                            subtitle = "Extract merchant, date & total offline via ML Kit with AES-256 encrypted local storage."
                         )
+                        HorizontalDivider(color = vaultColors.borderSubtle)
                         AuthFeatureRow(
                             icon = Icons.Filled.Fingerprint,
                             title = "Biometric Lock & TOTP 2FA",
-                            subtitle = "Protect your vault with biometric app lock and local 6-digit TOTP codes for sensitive actions."
+                            subtitle = "Protect your vault with biometric app lock and local 6-digit TOTP codes."
                         )
+                        HorizontalDivider(color = vaultColors.borderSubtle)
                         AuthFeatureRow(
                             icon = Icons.Filled.Group,
                             title = "Shared Lending & Private Contacts",
-                            subtitle = "Track shared lending balances with friends and keep private contacts end-to-end encrypted."
+                            subtitle = "Track shared splits and lending balances with friends in real time."
                         )
                     }
                 }
@@ -292,9 +368,9 @@ private fun AuthFeatureRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
             modifier = Modifier.size(38.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -302,7 +378,7 @@ private fun AuthFeatureRow(
                     imageVector = icon,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }

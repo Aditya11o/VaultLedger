@@ -12,6 +12,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -19,7 +26,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
@@ -35,18 +44,25 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -106,6 +122,7 @@ import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.ui.theme.VaultLedgerTheme
+import com.example.ui.theme.VaultTheme
 import java.io.File
 
 private data class VaultNavItem(
@@ -545,37 +562,95 @@ private fun AuthenticatedVaultShell(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavRail = maxWidth >= 600.dp
 
+        val vaultColors = VaultTheme.colors
+
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                CenterAlignedTopAppBar(
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        scrolledContainerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    title = {
-                        Text(
-                            text = when (state.currentTab) {
-                                VaultTab.OVERVIEW -> "VaultLedger"
-                                VaultTab.ANALYTICS -> "Monthly Analytics"
-                                VaultTab.FRIENDS -> "Friends & Lending"
-                                VaultTab.VAULT -> "Security & Vault"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                )
+                Column {
+                    CenterAlignedTopAppBar(
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            scrolledContainerColor = MaterialTheme.colorScheme.surface
+                        ),
+                        title = {
+                            if (state.currentTab == VaultTab.OVERVIEW) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.size(28.dp),
+                                        shape = RoundedCornerShape(9.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                        )
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Shield,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "VaultLedger",
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = when (state.currentTab) {
+                                        VaultTab.OVERVIEW -> "VaultLedger"
+                                        VaultTab.ANALYTICS -> "Analytics"
+                                        VaultTab.FRIENDS -> "Friends & Splits"
+                                        VaultTab.VAULT -> "Vault & Security"
+                                    },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    )
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = vaultColors.borderSubtle.copy(alpha = 0.7f)
+                    )
+                }
             },
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = {
+                SnackbarHost(snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        shape = RoundedCornerShape(14.dp),
+                        containerColor = vaultColors.surfaceElevated,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        actionColor = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
             floatingActionButton = {
                 if (state.currentTab == VaultTab.OVERVIEW) {
                     FloatingActionButton(
                         onClick = { showExpenseSheet = true },
+                        shape = RoundedCornerShape(16.dp),
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
+                        elevation = FloatingActionButtonDefaults.elevation(
+                            defaultElevation = 4.dp,
+                            pressedElevation = 6.dp
+                        ),
                         modifier = Modifier.testTag("fab_add_expense")
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = "Log new expense")
@@ -584,55 +659,73 @@ private fun AuthenticatedVaultShell(
             },
             bottomBar = {
                 if (!useNavRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        windowInsets = NavigationBarDefaults.windowInsets
-                    ) {
-                        val friendsAlertBadgeCount = friendsState.incomingPendingCount + state.splitsIOwe.size
-                        navItems.forEach { item ->
-                            val isSelected = state.currentTab == item.tab
-                            NavigationBarItem(
-                                selected = isSelected,
-                                onClick = {
-                                    viewModel.selectTab(item.tab)
-                                    if (item.tab == VaultTab.FRIENDS) {
-                                        friendsViewModel.onAppForegrounded()
-                                    }
-                                },
-                                alwaysShowLabel = true,
-                                icon = {
-                                    if (item.tab == VaultTab.FRIENDS && friendsAlertBadgeCount > 0) {
-                                        BadgedBox(
-                                            badge = {
-                                                Badge {
-                                                    Text(friendsAlertBadgeCount.coerceAtMost(99).toString())
+                    Column {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = vaultColors.borderSubtle
+                        )
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                            windowInsets = NavigationBarDefaults.windowInsets
+                        ) {
+                            val friendsAlertBadgeCount = friendsState.incomingPendingCount + state.splitsIOwe.size
+                            val navItemColors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            navItems.forEach { item ->
+                                val isSelected = state.currentTab == item.tab
+                                NavigationBarItem(
+                                    selected = isSelected,
+                                    onClick = {
+                                        viewModel.selectTab(item.tab)
+                                        if (item.tab == VaultTab.FRIENDS) {
+                                            friendsViewModel.onAppForegrounded()
+                                        }
+                                    },
+                                    alwaysShowLabel = true,
+                                    colors = navItemColors,
+                                    icon = {
+                                        if (item.tab == VaultTab.FRIENDS && friendsAlertBadgeCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = MaterialTheme.colorScheme.error,
+                                                        contentColor = MaterialTheme.colorScheme.onError
+                                                    ) {
+                                                        Text(friendsAlertBadgeCount.coerceAtMost(99).toString())
+                                                    }
                                                 }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                                    contentDescription = item.label
+                                                )
                                             }
-                                        ) {
+                                        } else {
                                             Icon(
                                                 imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
                                                 contentDescription = item.label
                                             )
                                         }
-                                    } else {
-                                        Icon(
-                                            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = item.label
+                                    },
+                                    label = {
+                                        Text(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                    }
-                                },
-                                label = {
-                                    Text(
-                                        text = item.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag("nav_tab_${item.tab.name.lowercase()}")
-                            )
+                                    },
+                                    modifier = Modifier.testTag("nav_tab_${item.tab.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -645,6 +738,13 @@ private fun AuthenticatedVaultShell(
             ) {
                 if (useNavRail) {
                     val friendsAlertBadgeCount = friendsState.incomingPendingCount + state.splitsIOwe.size
+                    val railColors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxHeight()
@@ -660,11 +760,15 @@ private fun AuthenticatedVaultShell(
                                     }
                                 },
                                 alwaysShowLabel = true,
+                                colors = railColors,
                                 icon = {
                                     if (item.tab == VaultTab.FRIENDS && friendsAlertBadgeCount > 0) {
                                         BadgedBox(
                                             badge = {
-                                                Badge {
+                                                Badge(
+                                                    containerColor = MaterialTheme.colorScheme.error,
+                                                    contentColor = MaterialTheme.colorScheme.onError
+                                                ) {
                                                     Text(friendsAlertBadgeCount.coerceAtMost(99).toString())
                                                 }
                                             }
@@ -684,7 +788,7 @@ private fun AuthenticatedVaultShell(
                                 label = {
                                     Text(
                                         text = item.label,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelMedium,
                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1,
                                         softWrap = false,
@@ -695,6 +799,10 @@ private fun AuthenticatedVaultShell(
                             )
                         }
                     }
+                    VerticalDivider(
+                        thickness = 1.dp,
+                        color = vaultColors.borderSubtle
+                    )
                 }
 
                 Box(
@@ -717,12 +825,18 @@ private fun AuthenticatedVaultShell(
                                 friendsViewModel.retrySync()
                             }
                         )
-                        Box(
+                        AnimatedContent(
+                            targetState = state.currentTab,
+                            transitionSpec = {
+                                fadeIn(animationSpec = tween(180)) togetherWith
+                                    fadeOut(animationSpec = tween(120))
+                            },
+                            label = "vault_tab_transition",
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxSize()
-                        ) {
-                            when (state.currentTab) {
+                        ) { activeTab ->
+                            when (activeTab) {
                                 VaultTab.OVERVIEW -> OverviewScreen(
                                     state = state,
                                     onAddExpenseClick = {

@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.Image
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,9 +12,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,9 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
@@ -34,29 +38,30 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.data.ExpenseItem
 import com.example.data.ExpenseSearchFilter
 import com.example.data.FinancialAnalyticsEngine
@@ -72,14 +77,20 @@ import com.example.ui.components.ResponsiveButtonPair
 import com.example.ui.components.SecurityPill
 import com.example.ui.components.SyncStatusHeroPill
 import com.example.ui.components.VaultCard
+import com.example.ui.components.VaultEmptyStateCard
+import com.example.ui.components.VaultFilterChip
+import com.example.ui.components.VaultInputShape
 import com.example.ui.components.VaultKeyLockedBanner
 import com.example.ui.components.VaultOutlinedButton
 import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultScreenLoadingSkeleton
 import com.example.ui.components.VaultSectionHeader
 import com.example.ui.components.VaultSpacing
+import com.example.ui.components.VaultStatusBadge
 import com.example.ui.components.categoryIconFor
 import com.example.ui.components.parseHexColor
+import com.example.ui.components.vaultTextFieldColors
+import com.example.ui.theme.VaultTheme
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -109,15 +120,22 @@ fun OverviewScreen(
         return
     }
 
+    val vaultColors = VaultTheme.colors
     val currency = state.profile?.currencyCode ?: "USD"
     val currentMonthKey = LedgerFormatting.currentMonthKey()
     val monthlyBudgetCents = state.profile?.monthlyBudgetCents ?: 250_000L
+    val thresholdPct = state.profile?.budgetAlertThresholdPct ?: 80
     val currentMonthExpenses = state.expenses.filter { it.monthKey == currentMonthKey }
     val totalSpentCents = currentMonthExpenses.filter { !it.decryptionError }.sumOf { it.amountCents }
     val remainingCents = monthlyBudgetCents - totalSpentCents
-    val progress = if (monthlyBudgetCents > 0L) {
+    val targetProgress = if (monthlyBudgetCents > 0L) {
         (totalSpentCents.toFloat() / monthlyBudgetCents.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val animatedProgress by animateFloatAsState(
+        targetValue = targetProgress,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "overview_budget_progress"
+    )
     val pctUsed = FinancialAnalyticsEngine.percentUsed(totalSpentCents, monthlyBudgetCents)
     val lockedExpenseCount = state.expenses.count { it.decryptionError }
 
@@ -142,166 +160,261 @@ fun OverviewScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(VaultSpacing.SectionGap)
     ) {
-        // Vault Balance & Budget Hero Card
-        item {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(24.dp))
+        // Institutional Obsidian Financial Summary Hero Card
+        item(key = "overview_hero_card") {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                color = vaultColors.heroStart,
+                border = BorderStroke(1.dp, vaultColors.heroBorder)
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_vault_hero_1797013114847),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize()
-                )
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .background(
-                            Brush.linearGradient(
-                                listOf(
-                                    Color(0xE00B1220),
-                                    Color(0xCC111A2E),
-                                    Color(0xB80A3A2B)
-                                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    // Subtle ambient obsidian + emerald radial depth
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    vaultColors.heroStart,
+                                    vaultColors.heroMid,
+                                    vaultColors.heroEnd
+                                ),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
                             )
                         )
-                )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    vaultColors.heroAccent.copy(alpha = 0.22f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.92f, size.height * 0.12f),
+                                radius = size.width * 0.65f
+                            ),
+                            center = Offset(size.width * 0.92f, size.height * 0.12f),
+                            radius = size.width * 0.65f
+                        )
+                    }
 
-                Column(
-                    modifier = Modifier.padding(VaultSpacing.CardPaddingHero),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Column(
+                        modifier = Modifier.padding(VaultSpacing.CardPaddingHero),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        FlowRow(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SecurityPill(
-                                label = if (state.e2eeKeyLocked) "Key Locked" else "E2EE Active",
-                                icon = Icons.Filled.Lock,
-                                tint = if (state.e2eeKeyLocked) Color(0xFFFB7185) else Color(0xFF34D399)
-                            )
-                            SyncStatusHeroPill(
-                                syncStatus = state.syncStatus,
-                                onRetryClick = onRetrySync
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        IconButton(
-                            onClick = onEditBudgetClick,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("edit_budget_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Edit,
-                                contentDescription = "Edit Monthly Budget",
-                                tint = Color.White
-                            )
-                        }
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "${LedgerFormatting.formatMonthLabel(currentMonthKey)} Spending",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color(0xFFCBD5E1),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        FittedAmountText(
-                            text = LedgerFormatting.formatCents(totalSpentCents, currency),
-                            color = Color.White,
-                            baseFontSize = 32.sp,
-                            minFontSize = 22.sp
-                        )
-                        Text(
-                            text = if (remainingCents >= 0) {
-                                "${LedgerFormatting.formatCents(remainingCents, currency)} remaining of ${LedgerFormatting.formatCents(monthlyBudgetCents, currency)}"
-                            } else {
-                                "Over budget by ${LedgerFormatting.formatCents(-remainingCents, currency)}"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (remainingCents >= 0) Color(0xFFA7F3D0) else Color(0xFFFDA4AF),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val barColor = when {
-                            pctUsed >= 100 -> Color(0xFFFB7185)
-                            pctUsed >= (state.profile?.budgetAlertThresholdPct ?: 80) -> Color(0xFFFBBF24)
-                            else -> Color(0xFF34D399)
-                        }
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            color = barColor,
-                            trackColor = Color.White.copy(alpha = 0.16f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(CircleShape)
-                        )
+                        // Top Status & Budget Controls Row
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "$pctUsed% of cap used",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFCBD5E1),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "Alert at ${state.profile?.budgetAlertThresholdPct ?: 80}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFCBD5E1),
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            FlowRow(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SecurityPill(
+                                    label = if (state.e2eeKeyLocked) "Key Locked" else "AES-256 E2EE",
+                                    icon = Icons.Filled.Lock,
+                                    tint = if (state.e2eeKeyLocked) Color(0xFFF16B70) else Color(0xFF36C98F)
+                                )
+                                SyncStatusHeroPill(
+                                    syncStatus = state.syncStatus,
+                                    onRetryClick = onRetrySync
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color.White.copy(alpha = 0.07f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                            ) {
+                                IconButton(
+                                    onClick = onEditBudgetClick,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .testTag("edit_budget_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Tune,
+                                        contentDescription = "Edit Monthly Budget",
+                                        tint = vaultColors.heroTextPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
-                    }
 
-                    ResponsiveButtonPair(
-                        first = { btnModifier ->
-                            VaultPrimaryButton(
-                                text = "Scan Receipt",
-                                icon = Icons.Filled.DocumentScanner,
-                                onClick = onScanReceiptClick,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF10B981),
-                                    contentColor = Color(0xFF042F22)
-                                ),
-                                modifier = btnModifier.testTag("hero_scan_receipt_button")
+                        // Primary Spend Hierarchy
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "${LedgerFormatting.formatMonthLabel(currentMonthKey).uppercase()} SPENDING",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = vaultColors.heroTextSecondary,
+                                letterSpacing = 1.0.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        },
-                        second = { btnModifier ->
-                            VaultOutlinedButton(
-                                text = "Log Expense",
-                                icon = Icons.Filled.Add,
-                                onClick = onAddExpenseClick,
-                                borderColor = Color.White.copy(alpha = 0.38f),
-                                contentColor = Color.White,
-                                modifier = btnModifier.testTag("hero_add_expense_button")
+                            FittedAmountText(
+                                text = LedgerFormatting.formatCents(totalSpentCents, currency),
+                                color = vaultColors.heroTextPrimary,
+                                baseFontSize = 36.sp,
+                                minFontSize = 24.sp
                             )
                         }
-                    )
+
+                        // Remaining Budget & Monthly Cap Split Panel
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = Color.White.copy(alpha = 0.055f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(IntrinsicSize.Min)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = if (remainingCents >= 0) "Remaining Budget" else "Over Budget",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = vaultColors.heroTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    FittedAmountText(
+                                        text = LedgerFormatting.formatCents(
+                                            if (remainingCents >= 0) remainingCents else -remainingCents,
+                                            currency
+                                        ),
+                                        color = if (remainingCents >= 0) Color(0xFF36C98F) else Color(0xFFF16B70),
+                                        baseFontSize = 19.sp,
+                                        minFontSize = 14.sp
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .padding(horizontal = 12.dp)
+                                        .width(1.dp)
+                                        .fillMaxHeight()
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = "Monthly Cap",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = vaultColors.heroTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    FittedAmountText(
+                                        text = LedgerFormatting.formatCents(monthlyBudgetCents, currency),
+                                        color = vaultColors.heroTextPrimary,
+                                        baseFontSize = 19.sp,
+                                        minFontSize = 14.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        // Precision Budget Progress Bar with Alert Threshold Marker
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val barColor = when {
+                                pctUsed >= 100 -> Color(0xFFF16B70)
+                                pctUsed >= thresholdPct -> Color(0xFFF2B94B)
+                                else -> Color(0xFF36C98F)
+                            }
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(10.dp)
+                            ) {
+                                val radius = size.height / 2f
+                                drawRoundRect(
+                                    color = Color.White.copy(alpha = 0.12f),
+                                    size = size,
+                                    cornerRadius = CornerRadius(radius, radius)
+                                )
+                                val fillWidth = (size.width * animatedProgress).coerceAtLeast(
+                                    if (animatedProgress > 0f) size.height else 0f
+                                )
+                                if (fillWidth > 0f) {
+                                    drawRoundRect(
+                                        color = barColor,
+                                        size = Size(fillWidth, size.height),
+                                        cornerRadius = CornerRadius(radius, radius)
+                                    )
+                                }
+                                val markerFrac = (thresholdPct / 100f).coerceIn(0.05f, 0.98f)
+                                val markerX = size.width * markerFrac
+                                drawLine(
+                                    color = Color.White.copy(alpha = 0.55f),
+                                    start = Offset(markerX, 1.dp.toPx()),
+                                    end = Offset(markerX, size.height - 1.dp.toPx()),
+                                    strokeWidth = 2.dp.toPx()
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "$pctUsed% of budget used",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = vaultColors.heroTextPrimary.copy(alpha = 0.88f),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = "Alert threshold · $thresholdPct%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = vaultColors.heroTextSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        // Hero Primary Action Pair
+                        ResponsiveButtonPair(
+                            first = { btnModifier ->
+                                VaultPrimaryButton(
+                                    text = "Scan Receipt",
+                                    icon = Icons.Filled.DocumentScanner,
+                                    onClick = onScanReceiptClick,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF36C98F),
+                                        contentColor = Color(0xFF042619)
+                                    ),
+                                    modifier = btnModifier.testTag("hero_scan_receipt_button")
+                                )
+                            },
+                            second = { btnModifier ->
+                                VaultOutlinedButton(
+                                    text = "Log Expense",
+                                    icon = Icons.Filled.Add,
+                                    onClick = onAddExpenseClick,
+                                    borderColor = Color.White.copy(alpha = 0.24f),
+                                    contentColor = vaultColors.heroTextPrimary,
+                                    modifier = btnModifier.testTag("hero_add_expense_button")
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }
 
         // Recoverable E2EE Key-Locked Banner
         if (state.e2eeKeyLocked || lockedExpenseCount > 0) {
-            item {
+            item(key = "overview_key_locked") {
                 val reason = state.e2eeKeyLockedReason
                     ?: "$lockedExpenseCount encrypted record${if (lockedExpenseCount > 1) "s" else ""} need your E2EE vault passphrase or 64-character recovery key to decrypt."
                 VaultKeyLockedBanner(
@@ -331,9 +444,9 @@ fun OverviewScreen(
 
         // Due Friend Settlement Reminders Callout
         if (state.dueSettlementReminders.isNotEmpty()) {
-            item {
+            item(key = "overview_settlement_reminders") {
                 VaultCard(
-                    accentBorder = MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
+                    accentBorder = vaultColors.warning.copy(alpha = 0.45f),
                     modifier = Modifier.clickable(onClick = onOpenFriendsTab)
                 ) {
                     Row(
@@ -341,18 +454,19 @@ fun OverviewScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.secondaryContainer),
-                            contentAlignment = Alignment.Center
+                        Surface(
+                            modifier = Modifier.size(40.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            color = vaultColors.warningContainer
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.NotificationsActive,
-                                contentDescription = "Settlement Reminder",
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.NotificationsActive,
+                                    contentDescription = "Settlement Reminder",
+                                    tint = vaultColors.warning,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                         Column(
                             modifier = Modifier.weight(1f),
@@ -393,16 +507,37 @@ fun OverviewScreen(
             )
         }
 
-        // Transaction Search Bar (search by merchant, note, category, method, date, or amount)
+        // Recent Transactions Header + Search & Category Filter
+        item(key = "transactions_header") {
+            VaultSectionHeader(
+                title = "Recent Transactions",
+                subtitle = "End-to-end encrypted ledger",
+                trailing = {
+                    VaultStatusBadge(
+                        label = "${filteredExpenses.size} records",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        containerColor = vaultColors.surfaceElevated
+                    )
+                }
+            )
+        }
+
         item(key = "transaction_search_bar") {
             OutlinedTextField(
                 value = state.transactionSearchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search merchant, note, date, or amount...") },
+                placeholder = {
+                    Text(
+                        text = "Search merchant, note, date, or amount...",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Filled.Search,
-                        contentDescription = "Search transactions"
+                        contentDescription = "Search transactions",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 },
                 trailingIcon = if (state.transactionSearchQuery.isNotEmpty()) {
@@ -419,37 +554,37 @@ fun OverviewScreen(
                     }
                 } else null,
                 singleLine = true,
-                shape = RoundedCornerShape(16.dp),
+                shape = VaultInputShape,
+                colors = vaultTextFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("transaction_search_input")
             )
         }
 
-        // Category Filter Row
         if (state.categories.isNotEmpty()) {
-            item {
+            item(key = "category_filter_row") {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     item {
-                        FilterChip(
+                        VaultFilterChip(
                             selected = state.selectedCategoryFilterId == null,
                             onClick = { onSelectCategoryFilter(null) },
-                            label = { Text("All (${state.expenses.size})", maxLines = 1, softWrap = false) },
+                            label = "All (${state.expenses.size})",
                             modifier = Modifier.testTag("filter_chip_all")
                         )
                     }
                     items(state.categories, key = { it.id }) { category ->
-                        FilterChip(
+                        VaultFilterChip(
                             selected = state.selectedCategoryFilterId == category.id,
                             onClick = {
                                 onSelectCategoryFilter(
                                     if (state.selectedCategoryFilterId == category.id) null else category.id
                                 )
                             },
-                            label = { Text(category.name, maxLines = 1, softWrap = false) },
+                            label = category.name,
                             leadingIcon = {
                                 Icon(
                                     imageVector = categoryIconFor(category.iconKey),
@@ -465,60 +600,23 @@ fun OverviewScreen(
             }
         }
 
-        // Section Header
-        item {
-            VaultSectionHeader(
-                title = "Encrypted Transactions",
-                trailing = {
-                    Text(
-                        text = "${filteredExpenses.size} records",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            )
-        }
-
         if (filteredExpenses.isEmpty()) {
-            item {
-                VaultCard {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.ReceiptLong,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Text(
-                            text = if (state.transactionSearchQuery.isNotBlank()) {
-                                "No Matching Transactions"
-                            } else {
-                                "No Expenses Recorded Yet"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            text = if (state.transactionSearchQuery.isNotBlank()) {
-                                "No expenses matched \"${state.transactionSearchQuery.trim()}\". Try another merchant, note, category, or date."
-                            } else {
-                                "Scan a receipt on-device with ML Kit OCR or log an expense manually. Every entry is AES-256 encrypted before syncing to Firebase."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
+            item(key = "empty_transactions") {
+                VaultEmptyStateCard(
+                    icon = Icons.Filled.ReceiptLong,
+                    title = if (state.transactionSearchQuery.isNotBlank()) {
+                        "No Matching Transactions"
+                    } else {
+                        "No Expenses Recorded Yet"
+                    },
+                    subtitle = if (state.transactionSearchQuery.isNotBlank()) {
+                        "No expenses matched \"${state.transactionSearchQuery.trim()}\". Try another merchant, note, category, or date."
+                    } else {
+                        "Scan a receipt on-device or log an expense manually. Every entry is AES-256 encrypted before syncing."
+                    },
+                    actionLabel = if (state.transactionSearchQuery.isBlank()) "Log First Expense" else null,
+                    onActionClick = if (state.transactionSearchQuery.isBlank()) onAddExpenseClick else null
+                )
             }
         } else {
             items(filteredExpenses, key = { it.id }) { expense ->
@@ -533,7 +631,7 @@ fun OverviewScreen(
             }
 
             if (state.hasMoreExpenses) {
-                item {
+                item(key = "load_more_expenses") {
                     VaultOutlinedButton(
                         text = if (state.isLoadingMoreExpenses) "Loading Older Records..." else "Load Older Transactions",
                         onClick = onLoadMoreExpenses,
@@ -558,7 +656,8 @@ private fun ExpenseRowCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val accent = parseHexColor(category?.colorHex ?: "#10B981")
+    val accent = parseHexColor(category?.colorHex ?: "#36C98F")
+    val vaultColors = VaultTheme.colors
 
     VaultCard(
         modifier = Modifier
@@ -573,19 +672,20 @@ private fun ExpenseRowCard(
                 .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(accent.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
+            Surface(
+                modifier = Modifier.size(44.dp),
+                shape = RoundedCornerShape(13.dp),
+                color = accent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.25f))
             ) {
-                Icon(
-                    imageVector = categoryIconFor(category?.iconKey ?: "category"),
-                    contentDescription = category?.name ?: "Expense",
-                    tint = accent,
-                    modifier = Modifier.size(22.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = categoryIconFor(category?.iconKey ?: "category"),
+                        contentDescription = category?.name ?: "Expense",
+                        tint = accent,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
             }
             Spacer(modifier = Modifier.width(12.dp))
             Column(
@@ -599,6 +699,7 @@ private fun ExpenseRowCard(
                     Text(
                         text = expense.merchant,
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -623,17 +724,18 @@ private fun ExpenseRowCard(
                     Text(
                         text = expense.note,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(horizontalAlignment = Alignment.End) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     FittedAmountText(
                         text = if (expense.decryptionError) "Locked" else LedgerFormatting.formatCents(expense.amountCents, currencyCode),
                         color = if (expense.decryptionError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -641,14 +743,21 @@ private fun ExpenseRowCard(
                         minFontSize = 12.sp,
                         textAlign = TextAlign.End
                     )
-                    Text(
-                        text = expense.paymentMethod,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = vaultColors.surfaceElevated
+                    ) {
+                        Text(
+                            text = expense.paymentMethod,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
+                Spacer(modifier = Modifier.width(2.dp))
                 if (!expense.decryptionError) {
                     IconButton(
                         onClick = onEdit,

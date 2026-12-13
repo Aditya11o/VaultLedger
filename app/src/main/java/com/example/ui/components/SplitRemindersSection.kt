@@ -1,23 +1,27 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -27,7 +31,6 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,12 +46,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.LedgerFormatting
 import com.example.splits.FriendNetBalanceSummary
 import com.example.splits.SharedExpenseSplit
@@ -56,6 +59,7 @@ import com.example.splits.SplitParticipantShare
 import com.example.splits.SplitType
 import com.example.splits.UpiPaymentHelper
 import com.example.ui.VaultUiState
+import com.example.ui.theme.VaultTheme
 
 /**
  * Live due-reminder summary banner displayed on OverviewScreen whenever the user owes a friend,
@@ -73,14 +77,15 @@ fun OverviewSplitDuesCallout(
     val pendingConfirmations = state.pendingClaimedConfirmationsCount
     if (iOweCount == 0 && owedToMePeopleCount == 0) return
 
+    val vaultColors = VaultTheme.colors
     val accent = when {
-        pendingConfirmations > 0 -> MaterialTheme.colorScheme.tertiary
+        pendingConfirmations > 0 -> vaultColors.info
         iOweCount > 0 -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.primary
     }
 
     VaultCard(
-        accentBorder = accent.copy(alpha = 0.55f),
+        accentBorder = accent.copy(alpha = 0.45f),
         modifier = modifier
             .clickable(onClick = onOpenSplits)
             .testTag("overview_split_dues_callout")
@@ -90,18 +95,20 @@ fun OverviewSplitDuesCallout(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
+            Surface(
+                modifier = Modifier.size(42.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = accent.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.25f))
             ) {
-                Icon(
-                    imageVector = if (pendingConfirmations > 0) Icons.Filled.HourglassTop else Icons.Filled.NotificationsActive,
-                    contentDescription = "Split expense reminder",
-                    tint = accent
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (pendingConfirmations > 0) Icons.Filled.HourglassTop else Icons.Filled.NotificationsActive,
+                        contentDescription = "Split expense reminder",
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
             Column(
                 modifier = Modifier.weight(1f),
@@ -112,7 +119,7 @@ fun OverviewSplitDuesCallout(
                         pendingConfirmations > 0 ->
                             "$pendingConfirmations Payment${if (pendingConfirmations > 1) "s" else ""} to Confirm"
                         iOweCount > 0 && owedToMePeopleCount > 0 ->
-                            "Split Reminders Active"
+                            "Split Balances Active"
                         iOweCount > 0 ->
                             "You Owe ${LedgerFormatting.formatCents(state.totalIOweCents, currency)}"
                         else ->
@@ -128,12 +135,12 @@ fun OverviewSplitDuesCallout(
                         append("Tap to confirm friend payment${if (pendingConfirmations > 1) "s" else ""}")
                     }
                     if (iOweCount > 0) {
-                        if (isNotEmpty()) append(" • ")
+                        if (isNotEmpty()) append(" · ")
                         append("You owe ${LedgerFormatting.formatCents(state.totalIOweCents, currency)} across $iOweCount split${if (iOweCount > 1) "s" else ""}")
                     }
                     if (owedToMePeopleCount > 0) {
-                        if (isNotEmpty()) append(" • ")
-                        append("$owedToMePeopleCount unpaid friend${if (owedToMePeopleCount > 1) "s" else ""} (${LedgerFormatting.formatCents(state.totalOwedToMeCents, currency)})")
+                        if (isNotEmpty()) append(" · ")
+                        append("$owedToMePeopleCount unpaid (${LedgerFormatting.formatCents(state.totalOwedToMeCents, currency)})")
                     }
                 }
                 Text(
@@ -144,20 +151,37 @@ fun OverviewSplitDuesCallout(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = "View",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = accent,
-                maxLines = 1,
-                softWrap = false
-            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = accent.copy(alpha = 0.14f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "View",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
         }
     }
 }
 
 /**
- * Summary strip shown at the top of the Friends -> Splits section.
+ * Institutional 2-column KPI strip shown at the top of Friends -> Splits.
  */
 @Composable
 fun SplitSummaryStrip(
@@ -165,65 +189,112 @@ fun SplitSummaryStrip(
     modifier: Modifier = Modifier
 ) {
     val currency = vaultState.profile?.currencyCode ?: "USD"
+    val vaultColors = VaultTheme.colors
+
     Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(VaultSpacing.ElementGap)
     ) {
         VaultCard(
-            accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-            modifier = Modifier.weight(1f)
+            accentBorder = if (vaultState.totalOwedToMeCents > 0L) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+            } else null,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "Friends Owe You",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.size(24.dp),
+                        shape = RoundedCornerShape(7.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.ArrowDownward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Friends Owe You",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                FittedAmountText(
                     text = LedgerFormatting.formatCents(vaultState.totalOwedToMeCents, currency),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = if (vaultState.totalOwedToMeCents > 0L) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    baseFontSize = 21.sp,
+                    minFontSize = 15.sp
                 )
             }
         }
+
         VaultCard(
             accentBorder = if (vaultState.totalIOweCents > 0L) {
-                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-            } else {
-                MaterialTheme.colorScheme.outlineVariant
-            },
-            modifier = Modifier.weight(1f)
+                MaterialTheme.colorScheme.error.copy(alpha = 0.42f)
+            } else null,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
         ) {
             Column(
                 modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "You Owe",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.size(24.dp),
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (vaultState.totalIOweCents > 0L) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            vaultColors.surfaceElevated
+                        }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.ArrowUpward,
+                                contentDescription = null,
+                                tint = if (vaultState.totalIOweCents > 0L) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "You Owe",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                FittedAmountText(
                     text = LedgerFormatting.formatCents(vaultState.totalIOweCents, currency),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = if (vaultState.totalIOweCents > 0L) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = if (vaultState.totalIOweCents > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    baseFontSize = 21.sp,
+                    minFontSize = 15.sp
                 )
             }
         }
@@ -232,7 +303,7 @@ fun SplitSummaryStrip(
 
 /**
  * Unified "Net Balance per Friend" section combining all open split bills with each friend
- * (e.g. "Rahul owes you ₹185 across 4 bills") with 1-tap Settle All or Pay via UPI / I've Paid All.
+ * with 1-tap Settle All or Pay via UPI / I've Paid All.
  */
 @Composable
 fun NetBalancesPerFriendSection(
@@ -252,7 +323,14 @@ fun NetBalancesPerFriendSection(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         VaultSectionHeader(
-            title = "Net Balance per Friend (${summaries.size})"
+            title = "Net Balance per Friend",
+            subtitle = "Combined across open split bills",
+            trailing = {
+                VaultStatusBadge(
+                    label = "${summaries.size} active",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
         )
         summaries.forEach { summary ->
             FriendNetBalanceCard(
@@ -275,6 +353,7 @@ private fun FriendNetBalanceCard(
     onPayNetViaUpi: (amountCents: Long, upiId: String) -> Unit
 ) {
     val currency = summary.currencyCode
+    val vaultColors = VaultTheme.colors
     var showConfirmSettleAll by remember(summary.friendUid, summary.currencyCode) { mutableStateOf(false) }
     var showClaimAllDialog by remember(summary.friendUid, summary.currencyCode) { mutableStateOf(false) }
     var showEnterUpiDialog by remember(summary.friendUid, summary.currencyCode) { mutableStateOf(false) }
@@ -282,82 +361,89 @@ private fun FriendNetBalanceCard(
     val accent = when {
         summary.friendOwesMeNet -> MaterialTheme.colorScheme.primary
         summary.iOweFriendNet -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.tertiary
+        else -> vaultColors.info
     }
     val billWord = if (summary.totalOpenBillCount == 1) "bill" else "bills"
-    val headlineText = when {
-        summary.friendOwesMeNet ->
-            "${summary.friendName} owes you ${LedgerFormatting.formatCents(summary.netBalanceCents, currency)} across ${summary.totalOpenBillCount} $billWord"
-        summary.iOweFriendNet ->
-            "You owe ${summary.friendName} ${LedgerFormatting.formatCents(-summary.netBalanceCents, currency)} across ${summary.totalOpenBillCount} $billWord"
-        else ->
-            "Even net balance with ${summary.friendName} across ${summary.totalOpenBillCount} $billWord"
+    val statusCaption = when {
+        summary.friendOwesMeNet -> "Owes you across ${summary.totalOpenBillCount} $billWord"
+        summary.iOweFriendNet -> "You owe across ${summary.totalOpenBillCount} $billWord"
+        else -> "Even net balance · ${summary.totalOpenBillCount} $billWord"
+    }
+    val formattedNet = when {
+        summary.friendOwesMeNet -> "+${LedgerFormatting.formatCents(summary.netBalanceCents, currency)}"
+        summary.iOweFriendNet -> "-${LedgerFormatting.formatCents(-summary.netBalanceCents, currency)}"
+        else -> LedgerFormatting.formatCents(0L, currency)
     }
     val breakdownText = buildString {
         if (summary.friendOwesMeCents > 0L) {
-            append("They owe you ${LedgerFormatting.formatCents(summary.friendOwesMeCents, currency)}")
+            append("Owed to you ${LedgerFormatting.formatCents(summary.friendOwesMeCents, currency)}")
         }
         if (summary.iOweFriendCents > 0L) {
-            if (isNotEmpty()) append(" • ")
+            if (isNotEmpty()) append(" · ")
             append("You owe ${LedgerFormatting.formatCents(summary.iOweFriendCents, currency)}")
         }
         if (summary.pendingConfirmationCount > 0) {
-            if (isNotEmpty()) append(" • ")
+            if (isNotEmpty()) append(" · ")
             append("${summary.pendingConfirmationCount} marked Paid")
         }
     }
 
     VaultCard(
-        accentBorder = accent.copy(alpha = 0.5f),
+        accentBorder = accent.copy(alpha = 0.42f),
         modifier = Modifier.testTag("net_balance_card_${summary.friendUid}")
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.padding(VaultSpacing.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = accent.copy(alpha = 0.14f),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = summary.friendName.take(1).uppercase(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = accent
-                        )
-                    }
-                }
+                VaultAvatar(
+                    name = summary.friendName,
+                    size = 42.dp,
+                    accentColor = accent
+                )
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = headlineText,
-                        style = MaterialTheme.typography.titleSmall,
+                        text = summary.friendName,
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = statusCaption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = accent,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     if (breakdownText.isNotBlank()) {
                         Text(
                             text = breakdownText,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+                FittedAmountText(
+                    text = formattedNet,
+                    color = accent,
+                    baseFontSize = 18.sp,
+                    minFontSize = 13.sp,
+                    textAlign = TextAlign.End
+                )
             }
 
-            // One-tap Settle All button when friend owes user on 1+ bills
             if (summary.settleableByMeSplitIds.isNotEmpty()) {
                 val count = summary.settleableByMeSplitIds.size
                 VaultPrimaryButton(
@@ -372,7 +458,6 @@ private fun FriendNetBalanceCard(
                 )
             }
 
-            // Pay via UPI + I've Paid All when user owes friend on 1+ bills
             if (summary.claimableByMeSplitIds.isNotEmpty()) {
                 val payAmount = if (summary.iOweFriendNet) -summary.netBalanceCents else summary.iOweFriendCents
                 val count = summary.claimableByMeSplitIds.size
@@ -412,7 +497,15 @@ private fun FriendNetBalanceCard(
         val count = summary.settleableByMeSplitIds.size
         AlertDialog(
             onDismissRequest = { showConfirmSettleAll = false },
-            title = { Text("Settle all with ${summary.friendName}?", style = MaterialTheme.typography.titleLarge) },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.extraLarge,
+            title = {
+                Text(
+                    text = "Settle all with ${summary.friendName}?",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Text(
                     text = "Mark ${summary.friendName} as Paid across $count open bill${if (count == 1) "" else "s"} (${LedgerFormatting.formatCents(summary.friendOwesMeCents, currency)}) and stop all reminders immediately?",
@@ -469,10 +562,8 @@ private fun FriendNetBalanceCard(
 }
 
 /**
- * Individual shared split expense card supporting:
- * - Equal & Custom/Unequal splits
- * - Payer view: Confirm Paid / Not Received (when friend claims paid), Mark Paid, Remind, Share
- * - Debtor view: Pay via UPI (GPay/PhonePe/Paytm with exact pre-filled due amount) + "I've Paid" confirmation nudge
+ * Individual shared split expense card supporting equal/custom splits,
+ * payer verification controls, and debtor UPI + "I've Paid" flows.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -488,6 +579,7 @@ fun SharedExpenseSplitCard(
     onPayViaUpi: (split: SharedExpenseSplit, amountCents: Long, overrideUpiId: String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val vaultColors = VaultTheme.colors
     val isPayer = split.payerUid == viewerUid
     val myShare = split.shareFor(viewerUid)
     val currency = split.currencyCode
@@ -495,21 +587,21 @@ fun SharedExpenseSplitCard(
     var showClaimPaidDialog by remember(split.id) { mutableStateOf(false) }
     var showEnterUpiDialog by remember(split.id) { mutableStateOf(false) }
 
-    val cardAccent = when {
-        split.isSettled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
-        isPayer && split.claimedFriendShares.isNotEmpty() -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)
-        !isPayer && myShare?.isClaimedPaid == true -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
-        !isPayer && myShare?.needsDebtorReminder == true -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
-        else -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+    val statusTint = when {
+        split.isSettled -> MaterialTheme.colorScheme.primary
+        isPayer && split.claimedFriendShares.isNotEmpty() -> vaultColors.info
+        !isPayer && myShare?.isClaimedPaid == true -> vaultColors.info
+        !isPayer && myShare?.needsDebtorReminder == true -> MaterialTheme.colorScheme.error
+        else -> vaultColors.warning
     }
 
     VaultCard(
-        accentBorder = cardAccent,
+        accentBorder = if (!split.isSettled) statusTint.copy(alpha = 0.42f) else null,
         modifier = modifier.testTag("split_expense_card_${split.id}")
     ) {
         Column(
             modifier = Modifier.padding(VaultSpacing.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -518,31 +610,28 @@ fun SharedExpenseSplitCard(
             ) {
                 Row(
                     modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        shape = CircleShape,
-                        color = if (split.isSettled) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        },
-                        modifier = Modifier.size(40.dp)
+                        shape = RoundedCornerShape(12.dp),
+                        color = statusTint.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, statusTint.copy(alpha = 0.25f)),
+                        modifier = Modifier.size(42.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (split.isSettled) Icons.Filled.CheckCircle else Icons.Filled.ReceiptLong,
                                 contentDescription = "Split expense",
-                                tint = if (split.isSettled) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                }
+                                tint = statusTint,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Text(
                             text = split.title,
                             style = MaterialTheme.typography.titleMedium,
@@ -552,7 +641,7 @@ fun SharedExpenseSplitCard(
                         )
                         val splitLabel = if (split.splitType == SplitType.CUSTOM) "Custom split" else "Equal split"
                         Text(
-                            text = "Paid by ${if (isPayer) "You" else split.payerName} • $splitLabel (${split.totalParticipantCount}) • ${LedgerFormatting.formatShortDate(split.createdAtMs)}",
+                            text = "Paid by ${if (isPayer) "You" else split.payerName} · $splitLabel (${split.totalParticipantCount}) · ${LedgerFormatting.formatShortDate(split.createdAtMs)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
@@ -561,26 +650,24 @@ fun SharedExpenseSplitCard(
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FittedAmountText(
                         text = LedgerFormatting.formatCents(split.totalAmountCents, currency),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        baseFontSize = 16.sp,
+                        minFontSize = 13.sp,
+                        textAlign = TextAlign.End
                     )
-                    Text(
-                        text = when {
+                    VaultStatusBadge(
+                        label = when {
                             split.isSettled -> "Settled"
                             isPayer && split.claimedFriendShares.isNotEmpty() ->
                                 "${split.claimedFriendShares.size} to confirm"
                             else -> "${split.unpaidFriendShares.size} pending"
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = when {
-                            split.isSettled -> MaterialTheme.colorScheme.primary
-                            isPayer && split.claimedFriendShares.isNotEmpty() -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.error
-                        }
+                        tint = statusTint
                     )
                 }
             }
@@ -595,28 +682,22 @@ fun SharedExpenseSplitCard(
                 )
             }
 
-            // Debtor callout banner with Pay via UPI & "I've Paid" actions
             if (!isPayer && myShare != null) {
                 val containerColor = when {
-                    myShare.isPaid -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                    myShare.isClaimedPaid -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
-                    else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)
-                }
-                val borderColor = when {
-                    myShare.isPaid -> MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                    myShare.isClaimedPaid -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)
-                    else -> MaterialTheme.colorScheme.error.copy(alpha = 0.4f)
+                    myShare.isPaid -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    myShare.isClaimedPaid -> vaultColors.infoContainer.copy(alpha = 0.6f)
+                    else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
                 }
                 val iconTint = when {
                     myShare.isPaid -> MaterialTheme.colorScheme.primary
-                    myShare.isClaimedPaid -> MaterialTheme.colorScheme.tertiary
+                    myShare.isClaimedPaid -> vaultColors.info
                     else -> MaterialTheme.colorScheme.error
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = containerColor,
-                    border = BorderStroke(1.dp, borderColor),
+                    border = BorderStroke(1.dp, iconTint.copy(alpha = 0.36f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -641,9 +722,9 @@ fun SharedExpenseSplitCard(
                                 Text(
                                     text = when {
                                         myShare.isPaid ->
-                                            "Paid ${LedgerFormatting.formatCents(myShare.shareCents, currency)} ✓"
+                                            "Paid ${LedgerFormatting.formatCents(myShare.shareCents, currency)}"
                                         myShare.isClaimedPaid ->
-                                            "Payment Sent — Waiting for ${split.payerName}"
+                                            "Payment Sent · Waiting for ${split.payerName}"
                                         else ->
                                             "You owe ${split.payerName} ${LedgerFormatting.formatCents(myShare.shareCents, currency)}"
                                     },
@@ -656,15 +737,14 @@ fun SharedExpenseSplitCard(
                                             "Confirmed Paid by ${split.payerName}. Reminders stopped."
                                         myShare.isClaimedPaid -> {
                                             val noteStr = if (myShare.claimNote.isNotBlank()) " (${myShare.claimNote})" else ""
-                                            "You marked ${LedgerFormatting.formatCents(myShare.shareCents, currency)} as paid$noteStr. Confirmation nudge sent to ${split.payerName}."
+                                            "Marked ${LedgerFormatting.formatCents(myShare.shareCents, currency)} as paid$noteStr. Confirmation sent."
                                         }
                                         else -> {
-                                            val upiHint = if (UpiPaymentHelper.isValidUpiId(split.payerUpiId)) {
-                                                "UPI: ${split.payerUpiId} • Pay directly or tap \"I've Paid\"."
+                                            if (UpiPaymentHelper.isValidUpiId(split.payerUpiId)) {
+                                                "UPI: ${split.payerUpiId} · Pay directly or tap \"I've Paid\"."
                                             } else {
                                                 "Pay via UPI or tap \"I've Paid\" to notify ${split.payerName}."
                                             }
-                                            upiHint
                                         }
                                     },
                                     style = MaterialTheme.typography.bodySmall,
@@ -718,9 +798,8 @@ fun SharedExpenseSplitCard(
                 }
             }
 
-            // Per-friend share breakdown
             if (split.nonPayerShares.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                HorizontalDivider(color = vaultColors.borderSubtle)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     split.nonPayerShares.forEach { share ->
                         ParticipantShareRow(
@@ -779,9 +858,17 @@ private fun ClaimPaidConfirmationDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Notify $payerName?", style = MaterialTheme.typography.titleLarge) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
+        title = {
+            Text(
+                text = "Notify $payerName?",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = "Send a live confirmation nudge to $payerName that you paid $amountFormatted. Your reminders will pause until they confirm Paid.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -792,10 +879,10 @@ private fun ClaimPaidConfirmationDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     presets.forEach { preset ->
-                        FilterChip(
+                        VaultFilterChip(
                             selected = note.equals(preset, ignoreCase = true),
                             onClick = { note = preset },
-                            label = { Text(preset, maxLines = 1, softWrap = false) }
+                            label = preset
                         )
                     }
                 }
@@ -805,6 +892,8 @@ private fun ClaimPaidConfirmationDialog(
                     label = { Text("Payment Note (Optional)") },
                     placeholder = { Text("e.g. Paid via GPay") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("claim_paid_note_input")
@@ -841,9 +930,17 @@ private fun EnterPayerUpiDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Pay $payerName via UPI", style = MaterialTheme.typography.titleLarge) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
+        title = {
+            Text(
+                text = "Pay $payerName via UPI",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     text = "$payerName didn't attach a UPI ID to this split. Enter their UPI ID to open GPay, PhonePe, or Paytm with $amountFormatted pre-filled.",
                     style = MaterialTheme.typography.bodyMedium,
@@ -855,6 +952,8 @@ private fun EnterPayerUpiDialog(
                     label = { Text("${payerName}'s UPI ID") },
                     placeholder = { Text("e.g. friend@okicici or 9876543210@ybl") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     isError = upiInput.isNotBlank() && !isValid,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -892,23 +991,30 @@ private fun ParticipantShareRow(
     onRemind: () -> Unit,
     onShare: () -> Unit
 ) {
+    val vaultColors = VaultTheme.colors
     val rowBg = when {
-        share.isClaimedPaid -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
-        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+        share.isClaimedPaid -> vaultColors.infoContainer.copy(alpha = 0.45f)
+        else -> vaultColors.surfaceElevated
+    }
+    val statusColor = when {
+        share.isPaid -> MaterialTheme.colorScheme.primary
+        share.isClaimedPaid -> vaultColors.info
+        else -> MaterialTheme.colorScheme.error
     }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = rowBg,
-        border = if (share.isClaimedPaid) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
-        } else null,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (share.isClaimedPaid) vaultColors.info.copy(alpha = 0.4f) else vaultColors.borderSubtle
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("split_share_row_${share.uid}")
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -916,36 +1022,46 @@ private fun ParticipantShareRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = share.displayName,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    VaultAvatar(
+                        name = share.displayName,
+                        size = 34.dp,
+                        accentColor = statusColor
                     )
-                    Text(
-                        text = when {
-                            share.isPaid -> "Paid • Reminders stopped"
-                            share.isClaimedPaid -> {
-                                val noteSuffix = if (share.claimNote.isNotBlank()) " • ${share.claimNote}" else ""
-                                "Claimed Paid — Awaiting confirmation$noteSuffix"
-                            }
-                            else -> "Unpaid • Live reminder active"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = when {
-                            share.isPaid -> MaterialTheme.colorScheme.primary
-                            share.isClaimedPaid -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.error
-                        }
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = share.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                share.isPaid -> "Paid · Reminders stopped"
+                                share.isClaimedPaid -> {
+                                    val noteSuffix = if (share.claimNote.isNotBlank()) " · ${share.claimNote}" else ""
+                                    "Awaiting confirmation$noteSuffix"
+                                }
+                                else -> "Unpaid · Live reminder active"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
+                FittedAmountText(
                     text = LedgerFormatting.formatCents(share.shareCents, currencyCode),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                    baseFontSize = 15.sp,
+                    minFontSize = 12.sp,
+                    textAlign = TextAlign.End
                 )
             }
 
@@ -997,7 +1113,7 @@ private fun ParticipantShareRow(
                     IconButton(
                         onClick = onShare,
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(44.dp)
                             .testTag("share_nudge_${share.uid}")
                     ) {
                         Icon(
@@ -1008,16 +1124,16 @@ private fun ParticipantShareRow(
                     }
                 }
             } else if (share.isClaimedPaid) {
-                SecurityPill(
+                VaultStatusBadge(
                     label = "Awaiting Confirmation",
                     icon = Icons.Filled.HourglassTop,
-                    tint = MaterialTheme.colorScheme.tertiary
+                    tint = vaultColors.info
                 )
             } else if (share.isPaid) {
-                SecurityPill(
+                VaultStatusBadge(
                     label = "Paid",
                     icon = Icons.Filled.Check,
-                    tint = Color(0xFF10B981)
+                    tint = MaterialTheme.colorScheme.primary
                 )
             }
         }
@@ -1028,30 +1144,10 @@ private fun ParticipantShareRow(
 fun EmptySplitsPlaceholder(
     modifier: Modifier = Modifier
 ) {
-    VaultCard(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Group,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(34.dp)
-            )
-            Text(
-                text = "No Split Expenses Yet",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = "When you log an expense (like tea or snacks with friends), split it equally or with custom amounts per person — friends can pay via UPI and tap \"I've Paid\" to notify you.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
+    VaultEmptyStateCard(
+        icon = Icons.Filled.Group,
+        title = "No Split Expenses Yet",
+        subtitle = "When you log an expense with friends, split it equally or with custom amounts per person — friends can pay via UPI and tap \"I've Paid\" to notify you.",
+        modifier = modifier
+    )
 }
