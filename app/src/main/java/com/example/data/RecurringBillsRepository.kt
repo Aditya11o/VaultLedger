@@ -72,11 +72,11 @@ private data class RawEncryptedRecurringBill(
         return if (parsed == null) {
             RecurringBill(
                 id = id,
-                title = "Encrypted Recurring Bill",
+                title = "Locked Recurring Bill",
                 amountCents = 0L,
                 categoryId = DefaultCategories.presets.first().id,
                 paymentMethod = "UPI",
-                note = "Unlock your E2EE vault key to view this recurring bill.",
+                note = "Restore your security key to view this recurring bill.",
                 cadence = RecurringCadence.MONTHLY,
                 nextDueAtMs = nextDueAtMs,
                 active = active,

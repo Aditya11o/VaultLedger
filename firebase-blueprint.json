@@ -240,6 +240,183 @@
         "createdAtMs",
         "updatedAtMs"
       ]
+    },
+    "ChatIdentityKeyBackup": {
+      "description": "Owner-only Vault DEK encrypted ECDH P-256 private key backup for new-device chat decryption recovery.",
+      "properties": {
+        "keyId": { "type": "string" },
+        "publicKeyB64": { "type": "string" },
+        "encryptedPrivateKey": { "type": "string" },
+        "encryptionVersion": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["keyId", "publicKeyB64", "encryptedPrivateKey", "encryptionVersion", "createdAtMs", "updatedAtMs"]
+    },
+    "UserChatPublicKey": {
+      "description": "Public ECDH P-256 SPKI key and Spark-plan presence/privacy metadata for verified chat participants.",
+      "properties": {
+        "uid": { "type": "string" },
+        "publicKeyB64": { "type": "string" },
+        "keyId": { "type": "string" },
+        "showOnlineStatus": { "type": "boolean" },
+        "showLastSeen": { "type": "boolean" },
+        "isOnline": { "type": "boolean" },
+        "lastActiveAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "savedUpiId": { "type": "string" }
+      },
+      "required": ["uid", "publicKeyB64", "keyId", "showOnlineStatus", "showLastSeen", "isOnline", "lastActiveAtMs", "updatedAtMs"]
+    },
+    "Conversation": {
+      "description": "Deterministic 1:1 conversation between connected registered friends with ECIES-wrapped per-conversation keys and encrypted preview.",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "keyVersion": { "type": "integer" },
+        "wrappedKeys": { "type": "object" },
+        "keyHistory": { "type": "object" },
+        "pinnedMessageId": { "type": "string" },
+        "lastMessageId": { "type": "string" },
+        "lastMessageSenderUid": { "type": "string" },
+        "lastMessageType": { "type": "string" },
+        "lastMessageAtMs": { "type": "integer" },
+        "lastMessageEncryptedPreview": { "type": "string" },
+        "lastMessagePreviewKeyVersion": { "type": "integer" },
+        "createdByUid": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": [
+        "conversationId", "participantUids", "keyVersion", "wrappedKeys", "keyHistory",
+        "pinnedMessageId", "lastMessageId", "lastMessageSenderUid", "lastMessageType",
+        "lastMessageAtMs", "lastMessageEncryptedPreview", "lastMessagePreviewKeyVersion",
+        "createdByUid", "createdAtMs", "updatedAtMs"
+      ]
+    },
+    "ConversationParticipant": {
+      "description": "Per-participant read receipt, typing heartbeat, and mute preference within a 1:1 conversation.",
+      "properties": {
+        "uid": { "type": "string" },
+        "lastReadAtMs": { "type": "integer" },
+        "lastDeliveredAtMs": { "type": "integer" },
+        "isTyping": { "type": "boolean" },
+        "typingUpdatedAtMs": { "type": "integer" },
+        "muted": { "type": "boolean" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["uid", "lastReadAtMs", "lastDeliveredAtMs", "isTyping", "typingUpdatedAtMs", "muted", "updatedAtMs"]
+    },
+    "ChatMessage": {
+      "description": "End-to-end encrypted chat or integrated payment message (AES-256-GCM ciphertext with AAD). Never stores plaintext.",
+      "properties": {
+        "messageId": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "senderUid": { "type": "string" },
+        "messageType": { "type": "string" },
+        "keyVersion": { "type": "integer" },
+        "encryptedPayload": { "type": "string" },
+        "referenceId": { "type": "string" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "isEdited": { "type": "boolean" },
+        "editedAtMs": { "type": "integer" },
+        "isDeleted": { "type": "boolean" },
+        "deletedAtMs": { "type": "integer" },
+        "isPinned": { "type": "boolean" },
+        "pinnedByUid": { "type": "string" },
+        "requestDeclined": { "type": "boolean" },
+        "declinedAtMs": { "type": "integer" },
+        "deliveredAtMs": { "type": "integer" },
+        "readAtMs": { "type": "integer" },
+        "reactions": { "type": "object" }
+      },
+      "required": [
+        "messageId", "conversationId", "participantUids", "senderUid",
+        "messageType", "keyVersion", "encryptedPayload", "referenceId",
+        "createdAtMs", "updatedAtMs", "isEdited", "editedAtMs",
+        "isDeleted", "deletedAtMs", "isPinned", "pinnedByUid",
+        "requestDeclined", "declinedAtMs", "deliveredAtMs", "readAtMs"
+      ]
+    },
+    "EncryptedAccount": {
+      "description": "Owner-only AES-256-GCM encrypted wallet or bank account (Bank, Cash, Credit Card, UPI Wallet, Savings).",
+      "properties": {
+        "accountType": { "type": "string" },
+        "archived": { "type": "boolean" },
+        "encryptedPayload": { "type": "string" },
+        "encryptionVersion": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["accountType", "archived", "encryptedPayload", "encryptionVersion", "createdAtMs", "updatedAtMs"]
+    },
+    "EncryptedIncome": {
+      "description": "Owner-only AES-256-GCM encrypted income record (Salary, Freelance, Refund, Dividend, Gift, Other) linked to accounts and monthly cashflow.",
+      "properties": {
+        "monthKey": { "type": "string" },
+        "occurredAtMs": { "type": "integer" },
+        "source": { "type": "string" },
+        "encryptedPayload": { "type": "string" },
+        "encryptionVersion": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["monthKey", "occurredAtMs", "source", "encryptedPayload", "encryptionVersion", "createdAtMs", "updatedAtMs"]
+    },
+    "EncryptedSavingsGoal": {
+      "description": "Owner-only AES-256-GCM encrypted savings goal or sinking fund with target date and contribution pacing.",
+      "properties": {
+        "targetDateMs": { "type": "integer" },
+        "encryptedPayload": { "type": "string" },
+        "encryptionVersion": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": ["targetDateMs", "encryptedPayload", "encryptionVersion", "createdAtMs", "updatedAtMs"]
+    },
+    "GroupSpace": {
+      "description": "Shared multi-friend expense space (e.g. Goa Trip, Flatmates) with smart debt simplification across members.",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "currencyCode": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "memberNames": { "type": "object" },
+        "memberUpiIds": { "type": "object" },
+        "totalSpendCents": { "type": "integer" },
+        "expenseCount": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" }
+      },
+      "required": [
+        "name", "description", "currencyCode", "createdByUid", "memberUids",
+        "memberNames", "memberUpiIds", "totalSpendCents", "expenseCount",
+        "createdAtMs", "updatedAtMs"
+      ]
+    },
+    "GroupSpaceExpense": {
+      "description": "Immutable append-only shared group expense or settlement transfer inside a GroupSpace.",
+      "properties": {
+        "groupId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "title": { "type": "string" },
+        "paidByUid": { "type": "string" },
+        "paidByName": { "type": "string" },
+        "amountCents": { "type": "integer" },
+        "shareByUid": { "type": "object" },
+        "isSettlement": { "type": "boolean" },
+        "note": { "type": "string" },
+        "occurredAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" }
+      },
+      "required": [
+        "groupId", "memberUids", "title", "paidByUid", "paidByName",
+        "amountCents", "shareByUid", "isSettlement", "note",
+        "occurredAtMs", "createdAtMs"
+      ]
     }
   },
   "firestore": {
@@ -290,6 +467,46 @@
     "/ledger_invites/{inviteCode}": {
       "entity": "LedgerInvite",
       "access": "single-doc get by authenticated users, no list"
+    },
+    "/users/{userId}/chat_keys/{keyDocId}": {
+      "entity": "ChatIdentityKeyBackup",
+      "access": "owner-only get/create/update for identity doc; no list, no delete"
+    },
+    "/user_chat_keys/{userId}": {
+      "entity": "UserChatPublicKey",
+      "access": "single-doc get by verified users (no list); owner-only write"
+    },
+    "/conversations/{conversationId}": {
+      "entity": "Conversation",
+      "access": "participant-only reads/updates; deterministic ID create restricted to reciprocally connected registered friends; no delete"
+    },
+    "/conversations/{conversationId}/participants/{participantUid}": {
+      "entity": "ConversationParticipant",
+      "access": "participant-only reads; self-only writes for typing/read/mute state; no delete"
+    },
+    "/users/{userId}/accounts/{accountId}": {
+      "entity": "EncryptedAccount",
+      "access": "owner-only"
+    },
+    "/users/{userId}/incomes/{incomeId}": {
+      "entity": "EncryptedIncome",
+      "access": "owner-only"
+    },
+    "/users/{userId}/savings_goals/{goalId}": {
+      "entity": "EncryptedSavingsGoal",
+      "access": "owner-only"
+    },
+    "/group_spaces/{groupId}": {
+      "entity": "GroupSpace",
+      "access": "member-only reads and expense counter updates; creator-only delete"
+    },
+    "/group_spaces/{groupId}/expenses/{expenseId}": {
+      "entity": "GroupSpaceExpense",
+      "access": "member-only reads and append-only create; immutable"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "entity": "ChatMessage",
+      "access": "participant-only reads; sender-only E2EE create/edit/delete; participant pin/reactions; recipient receipt/decline; no hard delete"
     }
   }
 }

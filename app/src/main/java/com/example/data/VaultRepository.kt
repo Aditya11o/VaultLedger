@@ -53,11 +53,14 @@ private data class RawEncryptedExpense(
             categoryId = categoryId,
             monthKey = monthKey,
             occurredAtMs = occurredAtMs,
-            merchant = decrypted?.merchant ?: "Encrypted Record (Restore Key)",
+            merchant = decrypted?.merchant ?: "Locked Record (Restore Access)",
             amountCents = decrypted?.amountCents ?: 0L,
             note = decrypted?.note
-                ?: if (decrypted == null) "Unlock with your E2EE vault passphrase or recovery key." else "",
+                ?: if (decrypted == null) "Unlock with your backup passphrase or recovery key." else "",
             paymentMethod = decrypted?.paymentMethod ?: "Card",
+            accountId = decrypted?.accountId.orEmpty(),
+            originalCurrencyCode = decrypted?.originalCurrencyCode.orEmpty(),
+            originalAmountCents = decrypted?.originalAmountCents ?: 0L,
             receiptItems = decrypted?.receiptItems.orEmpty(),
             receiptScanned = receiptScanned,
             encryptedOnCloud = true,
@@ -618,6 +621,31 @@ class VaultRepository(
         occurredAtMs: Long,
         receiptScanned: Boolean,
         receiptItems: List<String>
+    ): Result<String> = addExpenseWithMetadata(
+        uid = uid,
+        categoryId = categoryId,
+        merchant = merchant,
+        amountCents = amountCents,
+        note = note,
+        paymentMethod = paymentMethod,
+        occurredAtMs = occurredAtMs,
+        receiptScanned = receiptScanned,
+        receiptItems = receiptItems
+    )
+
+    override suspend fun addExpenseWithMetadata(
+        uid: String,
+        categoryId: String,
+        merchant: String,
+        amountCents: Long,
+        note: String,
+        paymentMethod: String,
+        occurredAtMs: Long,
+        receiptScanned: Boolean,
+        receiptItems: List<String>,
+        accountId: String,
+        originalCurrencyCode: String,
+        originalAmountCents: Long
     ): Result<String> = runVaultOperation(FirestoreOperation.WRITE, "users/$uid/expenses") {
         require(merchant.isNotBlank()) { "Merchant name is required." }
         require(amountCents > 0L) { "Amount must be greater than zero." }
@@ -631,7 +659,10 @@ class VaultRepository(
                 amountCents = amountCents,
                 note = note.trim(),
                 paymentMethod = paymentMethod.trim().ifBlank { "Card" },
-                receiptItems = receiptItems
+                receiptItems = receiptItems,
+                accountId = accountId.trim(),
+                originalCurrencyCode = originalCurrencyCode.trim().uppercase(),
+                originalAmountCents = originalAmountCents.coerceAtLeast(0L)
             )
         )
         val payloadMap = mapOf(
@@ -673,7 +704,10 @@ class VaultRepository(
                 amountCents = amountCents,
                 note = note.trim(),
                 paymentMethod = paymentMethod.trim().ifBlank { "Card" },
-                receiptItems = existing.receiptItems
+                receiptItems = existing.receiptItems,
+                accountId = existing.accountId,
+                originalCurrencyCode = existing.originalCurrencyCode,
+                originalAmountCents = existing.originalAmountCents
             )
         )
         val payloadMap = mapOf(

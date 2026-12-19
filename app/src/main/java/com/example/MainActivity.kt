@@ -12,14 +12,35 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
@@ -35,19 +56,28 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailDefaults
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,8 +104,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.auth.AuthSessionState
 import com.example.auth.AuthViewModel
+import com.example.chat.ChatViewModel
 import com.example.data.ExpenseItem
+import com.example.data.FinancialAccount
+import com.example.data.IncomeEntry
 import com.example.data.RecurringBill
+import com.example.data.SavingsGoal
 import com.example.data.SpendingCategory
 import com.example.data.StatementExportFormat
 import com.example.data.StatementExportManager
@@ -89,23 +124,36 @@ import com.example.ui.FriendsViewModel
 import com.example.ui.SensitiveAction
 import com.example.ui.VaultTab
 import com.example.ui.VaultViewModel
+import com.example.ui.chat.ChatScreen
+import com.example.ui.components.CsvImportPreviewDialog
+import com.example.ui.components.MultiCurrencyConverterDialog
 import com.example.ui.components.RecurringBillEditorDialog
 import com.example.ui.components.SyncStatusBanner
 import com.example.ui.components.TwoFactorChallengeDialog
+import com.example.ui.components.VaultMotionSnackbar
 import com.example.ui.components.VaultScreenLoadingSkeleton
+import com.example.ui.screens.AccountEditorDialog
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BiometricLockScreen
 import com.example.ui.screens.BudgetSettingsDialog
 import com.example.ui.screens.CategoryEditorDialog
+import com.example.ui.screens.ContributeToGoalDialog
 import com.example.ui.screens.ExpenseEntryBottomSheet
 import com.example.ui.screens.FriendsHubScreen
+import com.example.ui.screens.IncomeEditorDialog
 import com.example.ui.screens.OverviewScreen
+import com.example.ui.screens.SavingsGoalEditorDialog
 import com.example.ui.screens.VaultSecurityScreen
+import com.example.ui.theme.LocalVaultResponsiveMetrics
 import com.example.ui.theme.ThemeMode
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.example.ui.theme.VaultLedgerTheme
+import com.example.ui.theme.VaultResponsiveMetrics
+import com.example.ui.theme.VaultTheme
+import com.example.widget.WidgetSnapshotStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 private data class VaultNavItem(
@@ -118,20 +166,24 @@ private data class VaultNavItem(
 class MainActivity : FragmentActivity() {
 
     private var openSplitsSignal by mutableStateOf(0)
+    private var openChatFriendUid by mutableStateOf<String?>(null)
+    private var pendingQuickAction by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Must run before setContent, ViewModels, or Firebase API calls
         configureAppCheck(this, intent)
         enableEdgeToEdge()
-        if (intent?.getBooleanExtra(BudgetAlertNotifier.EXTRA_OPEN_SPLITS_TAB, false) == true) {
-            openSplitsSignal += 1
-        }
+        extractIntentActions(intent)
 
         setContent {
             VaultLedgerRoot(
                 activity = this,
-                openSplitsSignal = openSplitsSignal
+                openSplitsSignal = openSplitsSignal,
+                openChatFriendUid = openChatFriendUid,
+                pendingQuickAction = pendingQuickAction,
+                onConsumeOpenChatFriendUid = { openChatFriendUid = null },
+                onConsumeQuickAction = { pendingQuickAction = null }
             )
         }
     }
@@ -139,16 +191,31 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        extractIntentActions(intent)
+    }
+
+    private fun extractIntentActions(intent: Intent?) {
+        if (intent == null) return
         if (intent.getBooleanExtra(BudgetAlertNotifier.EXTRA_OPEN_SPLITS_TAB, false)) {
             openSplitsSignal += 1
         }
+        intent.getStringExtra(BudgetAlertNotifier.EXTRA_OPEN_CHAT_FRIEND_UID)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { openChatFriendUid = it }
+        intent.getStringExtra(WidgetSnapshotStore.EXTRA_QUICK_ACTION)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { pendingQuickAction = it }
     }
 }
 
 @Composable
 private fun VaultLedgerRoot(
     activity: FragmentActivity,
-    openSplitsSignal: Int
+    openSplitsSignal: Int,
+    openChatFriendUid: String?,
+    pendingQuickAction: String?,
+    onConsumeOpenChatFriendUid: () -> Unit,
+    onConsumeQuickAction: () -> Unit
 ) {
     val context = LocalContext.current
     val prefsStore = remember { LocalPreferencesStore(context.applicationContext) }
@@ -161,15 +228,35 @@ private fun VaultLedgerRoot(
     val authState by authViewModel.uiState.collectAsStateWithLifecycle()
 
     VaultLedgerTheme(themeMode = globalThemeMode) {
-        when (val session = authState.sessionState) {
-            AuthSessionState.Loading -> {
-                VaultScreenLoadingSkeleton(
-                    cardCount = 3,
-                    modifier = Modifier.fillMaxSize()
+        val density = LocalDensity.current
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val metrics = remember(maxWidth, maxHeight, density.fontScale) {
+                VaultResponsiveMetrics.fromConstraints(
+                    maxWidth = maxWidth,
+                    maxHeight = maxHeight,
+                    fontScale = density.fontScale
                 )
             }
+            CompositionLocalProvider(LocalVaultResponsiveMetrics provides metrics) {
+                when (val session = authState.sessionState) {
+                    AuthSessionState.Loading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .windowInsetsPadding(WindowInsets.safeDrawing),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            VaultScreenLoadingSkeleton(
+                                cardCount = 3,
+                                modifier = Modifier
+                                    .widthIn(max = metrics.maxContentWidth)
+                                    .fillMaxSize()
+                            )
+                        }
+                    }
 
-            is AuthSessionState.Unauthenticated -> {
+                    is AuthSessionState.Unauthenticated -> {
                 AuthScreen(
                     isSigningIn = authState.isSigningIn,
                     errorMessage = authState.errorMessage,
@@ -182,10 +269,12 @@ private fun VaultLedgerRoot(
             }
 
             is AuthSessionState.AuthenticatedVerified -> {
-                // Recreate ViewModel & Firestore listeners cleanly whenever authenticated verified UID changes.
-                key(session.uid) {
+                // Recreate ViewModels & Firestore listeners cleanly on every authenticated sign-in session
+                // (even when signing out and immediately signing back in with the same account).
+                val sessionScopeKey = "${session.uid}_${session.sessionId}"
+                key(sessionScopeKey) {
                     val vm: VaultViewModel = viewModel(
-                        key = session.uid,
+                        key = "vault_$sessionScopeKey",
                         factory = VaultViewModel.Factory(
                             context = context.applicationContext,
                             uid = session.uid,
@@ -194,7 +283,7 @@ private fun VaultLedgerRoot(
                         )
                     )
                     val friendsVm: FriendsViewModel = viewModel(
-                        key = "friends_${session.uid}",
+                        key = "friends_$sessionScopeKey",
                         factory = FriendsViewModel.Factory(
                             context = context.applicationContext,
                             uid = session.uid,
@@ -203,18 +292,38 @@ private fun VaultLedgerRoot(
                             email = session.email
                         )
                     )
+                    val chatVm: ChatViewModel = viewModel(
+                        key = "chat_$sessionScopeKey",
+                        factory = ChatViewModel.Factory(
+                            context = context.applicationContext,
+                            uid = session.uid,
+                            displayName = session.displayName.ifBlank { "Vault Member" },
+                            vaultCryptoManager = vm.cryptoManager,
+                            sharedKeyRevisionFlow = vm.keyRevisionState
+                        )
+                    )
                     AuthenticatedVaultShell(
                         activity = activity,
                         viewModel = vm,
                         friendsViewModel = friendsVm,
+                        chatViewModel = chatVm,
                         openSplitsSignal = openSplitsSignal,
+                        openChatFriendUid = openChatFriendUid,
+                        pendingQuickAction = pendingQuickAction,
+                        onConsumeOpenChatFriendUid = onConsumeOpenChatFriendUid,
+                        onConsumeQuickAction = onConsumeQuickAction,
                         onSignedOut = {
+                            vm.consumeSignOutAndStopSync()
+                            friendsVm.stopSyncForSignOut()
+                            chatVm.stopSyncForSignOut()
                             WorkManagerSplitReminderScheduler(context.applicationContext)
                                 .cancelPeriodicReminders()
                             authViewModel.signOut("Signed out cleanly.")
                         }
                     )
                 }
+            }
+        }
             }
         }
     }
@@ -226,14 +335,26 @@ private fun AuthenticatedVaultShell(
     activity: FragmentActivity,
     viewModel: VaultViewModel,
     friendsViewModel: FriendsViewModel,
+    chatViewModel: ChatViewModel,
     openSplitsSignal: Int,
+    openChatFriendUid: String?,
+    pendingQuickAction: String?,
+    onConsumeOpenChatFriendUid: () -> Unit,
+    onConsumeQuickAction: () -> Unit,
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val friendsState by friendsViewModel.uiState.collectAsStateWithLifecycle()
+    val chatHubState by chatViewModel.hubState.collectAsStateWithLifecycle()
+    val activeChatState by chatViewModel.activeChatState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(friendsState.registeredFriends) {
+        chatViewModel.syncKnownFriends(friendsState.registeredFriends)
+    }
 
     LaunchedEffect(openSplitsSignal) {
         if (openSplitsSignal > 0) {
@@ -242,13 +363,29 @@ private fun AuthenticatedVaultShell(
         }
     }
 
-    DisposableEffect(lifecycleOwner, activity, viewModel, friendsViewModel) {
+    LaunchedEffect(openChatFriendUid, friendsState.registeredFriends) {
+        val targetUid = openChatFriendUid?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val matchedFriend = friendsState.registeredFriends.firstOrNull { it.linkedUid == targetUid }
+        if (matchedFriend != null) {
+            chatViewModel.openConversationWithFriend(
+                friendUid = targetUid,
+                friendName = matchedFriend.displayName
+            )
+            onConsumeOpenChatFriendUid()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, activity, viewModel, friendsViewModel, chatViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded(activity.isChangingConfigurations)
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.onAppBackgrounded(activity.isChangingConfigurations)
+                    chatViewModel.onAppBackgrounded(activity.isChangingConfigurations)
+                }
                 Lifecycle.Event.ON_START -> {
                     viewModel.onAppForegrounded()
                     friendsViewModel.onAppForegrounded()
+                    chatViewModel.onAppForegrounded()
                 }
                 else -> Unit
             }
@@ -264,6 +401,14 @@ private fun AuthenticatedVaultShell(
     var showNewCategoryDialog by remember { mutableStateOf(false) }
     var showRecurringBillDialog by remember { mutableStateOf(false) }
     var editingRecurringBill by remember { mutableStateOf<RecurringBill?>(null) }
+    var showAccountDialog by remember { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<FinancialAccount?>(null) }
+    var showIncomeDialog by remember { mutableStateOf(false) }
+    var editingIncome by remember { mutableStateOf<IncomeEntry?>(null) }
+    var showGoalDialog by remember { mutableStateOf(false) }
+    var editingGoal by remember { mutableStateOf<SavingsGoal?>(null) }
+    var contributingGoal by remember { mutableStateOf<SavingsGoal?>(null) }
+    var showFxConverterDialog by remember { mutableStateOf(false) }
     var biometricError by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -320,6 +465,33 @@ private fun AuthenticatedVaultShell(
         }
     }
 
+    val csvDocumentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val raw = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (!raw.isNullOrBlank()) {
+                    viewModel.loadCsvPreview(raw)
+                } else {
+                    viewModel.reportSplitPaymentFeedback(
+                        message = "Unable to read the selected CSV file.",
+                        isError = true
+                    )
+                }
+            }
+        }
+    }
+
+    fun launchCsvImportPicker() {
+        viewModel.suppressNextAutoLock()
+        csvDocumentLauncher.launch(arrayOf("text/*", "application/csv", "application/vnd.ms-excel"))
+    }
+
     fun launchCameraScan() {
         val granted = ContextCompat.checkSelfPermission(
             context,
@@ -341,6 +513,27 @@ private fun AuthenticatedVaultShell(
         photoPickerLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         )
+    }
+
+    LaunchedEffect(pendingQuickAction) {
+        val action = pendingQuickAction ?: return@LaunchedEffect
+        viewModel.selectTab(VaultTab.OVERVIEW)
+        when (action) {
+            WidgetSnapshotStore.ACTION_ADD_EXPENSE -> {
+                editingExpense = null
+                showExpenseSheet = true
+            }
+            WidgetSnapshotStore.ACTION_SCAN_RECEIPT -> {
+                editingExpense = null
+                showExpenseSheet = true
+                launchPhotoPickerScan()
+            }
+            WidgetSnapshotStore.ACTION_LOG_INCOME -> {
+                editingIncome = null
+                showIncomeDialog = true
+            }
+        }
+        onConsumeQuickAction()
     }
 
     fun sharePlainText(text: String) {
@@ -474,13 +667,37 @@ private fun AuthenticatedVaultShell(
         }
     }
 
+    // Remote Maintenance & Force Update Gates
+    val releaseConfig = state.appReleaseConfig
+    if (releaseConfig != null && state.appUpdateStatus == com.example.version.AppUpdateStatus.MAINTENANCE) {
+        com.example.ui.components.MaintenanceLockScreen(
+            config = releaseConfig,
+            isChecking = state.isCheckingForUpdate,
+            onRetryCheck = { viewModel.checkForAppUpdate() }
+        )
+        return
+    }
+    if (releaseConfig != null && state.appUpdateStatus == com.example.version.AppUpdateStatus.FORCE_UPDATE) {
+        com.example.ui.components.ForceUpdateScreen(
+            currentVersionName = com.example.BuildConfig.VERSION_NAME,
+            currentVersionCode = com.example.BuildConfig.VERSION_CODE,
+            config = releaseConfig,
+            isChecking = state.isCheckingForUpdate,
+            onOpenUpdateUrl = {
+                com.example.version.AppReleaseNotesCatalog.launchUpdateUrl(context, releaseConfig.updateUrl)
+            },
+            onRetryCheck = { viewModel.checkForAppUpdate() }
+        )
+        return
+    }
+
     // Biometric lock gate
     if (state.isAppLockedByBiometric) {
         LaunchedEffect(Unit) {
             BiometricAuthHelper.authenticate(
                 activity = activity,
                 title = "Unlock VaultLedger",
-                subtitle = "Authenticate to access your encrypted financial ledger",
+                subtitle = "Verify your identity to unlock your private finances",
                 onSuccess = {
                     biometricError = null
                     viewModel.unlockBiometricSession()
@@ -495,7 +712,7 @@ private fun AuthenticatedVaultShell(
                 BiometricAuthHelper.authenticate(
                     activity = activity,
                     title = "Unlock VaultLedger",
-                    subtitle = "Authenticate to access your encrypted financial ledger",
+                    subtitle = "Verify your identity to unlock your private finances",
                     onSuccess = {
                         biometricError = null
                         viewModel.unlockBiometricSession()
@@ -504,6 +721,152 @@ private fun AuthenticatedVaultShell(
                 )
             },
             onSignOutClick = onSignedOut
+        )
+        return
+    }
+
+    // Full-screen Real-Time E2EE Friend Chat overlay
+    if (activeChatState.isOpen) {
+        val activeCurrency = state.profile?.currencyCode ?: "INR"
+        val friendBalance = state.friendNetBalances.firstOrNull {
+            it.friendUid == activeChatState.friendUid
+        }
+        val matchingLedgers = state.sharedLedgers.filter {
+            activeChatState.friendUid in it.memberUids
+        }
+        ChatScreen(
+            viewerUid = state.uid,
+            activeState = activeChatState,
+            hubState = chatHubState,
+            currencyCode = activeCurrency,
+            defaultUpiId = state.defaultUpiId,
+            allRegisteredFriends = friendsState.registeredFriends,
+            allSplits = state.splitExpenses,
+            friendNetBalance = friendBalance,
+            matchingLedgers = matchingLedgers,
+            onBack = { chatViewModel.closeActiveConversation() },
+            onComposerTextChanged = { chatViewModel.onComposerTextChanged(it) },
+            onSendText = { chatViewModel.sendTextMessage(it) },
+            onReply = { chatViewModel.startReplyingTo(it) },
+            onEditMessage = { chatViewModel.startEditingMessage(it) },
+            onDeleteMessage = { chatViewModel.deleteOwnMessage(it) },
+            onTogglePin = { chatViewModel.togglePinMessage(it) },
+            onCancelReplyOrEdit = { chatViewModel.cancelReplyOrEdit() },
+            onSetSearchOpen = { chatViewModel.setSearchOpen(it) },
+            onSetSearchQuery = { chatViewModel.setSearchQuery(it) },
+            onLoadMoreMessages = { chatViewModel.loadMoreMessages() },
+            onToggleMute = { chatViewModel.toggleMuteConversation() },
+            onRotateKey = { chatViewModel.rotateConversationKey() },
+            onToggleOnlineStatus = { chatViewModel.setShowOnlineStatus(it) },
+            onToggleLastSeen = { chatViewModel.setShowLastSeen(it) },
+            onToggleChatNotifications = { chatViewModel.setChatNotificationsEnabled(it) },
+            onLaunchUpiPayment = { amountCents, currency, recipientUpiId, note, splitId ->
+                viewModel.suppressNextAutoLock()
+                val launchResult = com.example.splits.UpiPaymentHelper.launchUpiPayment(
+                    context = context,
+                    payerUpiId = recipientUpiId,
+                    payerName = activeChatState.friendName,
+                    amountMinorUnits = amountCents,
+                    currencyCode = currency,
+                    transactionNote = note.ifBlank { "VaultLedger Payment" }
+                )
+                launchResult.onSuccess {
+                    chatViewModel.recordUpiPaymentIntentLaunched(
+                        amountCents = amountCents,
+                        currencyCode = currency,
+                        recipientUpiId = recipientUpiId,
+                        note = note,
+                        referenceSplitId = splitId
+                    )
+                }.onFailure { err ->
+                    viewModel.reportSplitPaymentFeedback(
+                        message = err.localizedMessage ?: "Unable to open UPI app.",
+                        isError = true
+                    )
+                }
+            },
+            onSendPaymentRequest = { amountCents, description, dueAtMs, payerUpiId ->
+                chatViewModel.sendPaymentRequest(
+                    amountCents = amountCents,
+                    currencyCode = activeCurrency,
+                    description = description,
+                    dueAtMs = dueAtMs,
+                    payerUpiId = payerUpiId
+                )
+            },
+            onCreateSplitFromChat = { title, note, totalCents, selectedFriends, splitType, payerShare, customShares, payerUpi ->
+                chatViewModel.createBillSplitFromChat(
+                    title = title,
+                    note = note,
+                    categoryId = "other",
+                    currencyCode = activeCurrency,
+                    totalAmountCents = totalCents,
+                    selectedFriends = selectedFriends,
+                    splitType = splitType,
+                    payerShareCents = payerShare,
+                    customFriendSharesCents = customShares,
+                    payerUpiId = payerUpi
+                )
+            },
+            onClaimPaid = { splitId -> chatViewModel.claimPaymentPaid(splitId) },
+            onConfirmPaid = { splitId, debtorUid, amountCents, currency, description ->
+                chatViewModel.confirmPaymentReceived(splitId, debtorUid, amountCents, currency, description)
+            },
+            onDeclineClaim = { splitId, debtorUid -> chatViewModel.declinePaymentClaim(splitId, debtorUid) },
+            onDeclineRequest = { msg -> chatViewModel.declinePaymentRequestMessage(msg) },
+            onSettleAll = { summary -> chatViewModel.settleAllWithFriend(summary) },
+            onClaimAllPaid = { summary -> chatViewModel.claimAllWithFriend(summary) },
+            onViewSplitDetails = {
+                chatViewModel.closeActiveConversation()
+                friendsViewModel.selectSection(FriendsHubSection.SPLITS)
+                viewModel.selectTab(VaultTab.FRIENDS)
+            },
+            onOpenLendingLedger = { ledgerId ->
+                chatViewModel.closeActiveConversation()
+                friendsViewModel.selectSection(FriendsHubSection.LENDING)
+                viewModel.selectTab(VaultTab.FRIENDS)
+                viewModel.selectLedger(ledgerId)
+            },
+            onClearMessages = { chatViewModel.clearMessages() },
+            onSendImage = { fullBytes, thumbBytes, caption ->
+                chatViewModel.sendEncryptedImageMessage(fullBytes, caption, thumbBytes)
+            },
+            onLoadImageBytes = { payload ->
+                chatViewModel.loadDecryptedImageBytes(payload)
+            },
+            onScanReceiptImage = { jpegBytes ->
+                val receiptsDir = File(context.cacheDir, "receipts").apply { mkdirs() }
+                val tempFile = File(receiptsDir, "chat_receipt_${System.currentTimeMillis()}.jpg")
+                runCatching { tempFile.writeBytes(jpegBytes) }
+                    .onSuccess {
+                        val tempUri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            tempFile
+                        )
+                        chatViewModel.closeActiveConversation()
+                        viewModel.selectTab(VaultTab.OVERVIEW)
+                        viewModel.scanReceiptImage(tempUri)
+                    }
+                    .onFailure {
+                        viewModel.reportSplitPaymentFeedback(
+                            message = "Unable to prepare receipt image for scanning.",
+                            isError = true
+                        )
+                    }
+            },
+            onToggleReaction = { message, emoji ->
+                chatViewModel.toggleReaction(message, emoji)
+            },
+            onLogPaymentToLedger = { message, amountCents, description, isIncoming ->
+                viewModel.logChatPaymentToLedger(
+                    amountCents = amountCents,
+                    description = description,
+                    isIncoming = isIncoming,
+                    friendName = activeChatState.friendName
+                )
+                chatViewModel.markMessageLoggedToLedger(message.messageId)
+            }
         )
         return
     }
@@ -543,39 +906,109 @@ private fun AuthenticatedVaultShell(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavRail = maxWidth >= 600.dp
+        val density = LocalDensity.current
+        val shellMetrics = remember(maxWidth, maxHeight, density.fontScale) {
+            VaultResponsiveMetrics.fromConstraints(
+                maxWidth = maxWidth,
+                maxHeight = maxHeight,
+                fontScale = density.fontScale
+            )
+        }
+        val useNavRail = shellMetrics.useNavigationRail
+        val vaultColors = VaultTheme.colors
 
-        Scaffold(
-            topBar = {
-                CenterAlignedTopAppBar(
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        scrolledContainerColor = MaterialTheme.colorScheme.surface
-                    ),
-                    title = {
-                        Text(
-                            text = when (state.currentTab) {
-                                VaultTab.OVERVIEW -> "VaultLedger"
-                                VaultTab.ANALYTICS -> "Monthly Analytics"
-                                VaultTab.FRIENDS -> "Friends & Lending"
-                                VaultTab.VAULT -> "Security & Vault"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
+        CompositionLocalProvider(LocalVaultResponsiveMetrics provides shellMetrics) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing.only(
+                    if (useNavRail) {
+                        WindowInsetsSides.Top + WindowInsetsSides.Bottom
+                    } else {
+                        WindowInsetsSides.Horizontal + WindowInsetsSides.Top + WindowInsetsSides.Bottom
+                    }
+                ),
+                topBar = {
+                    Column {
+                        CenterAlignedTopAppBar(
+                            windowInsets = TopAppBarDefaults.windowInsets.union(
+                                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                            ),
+                            colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.background,
+                                scrolledContainerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            title = {
+                                if (state.currentTab == VaultTab.OVERVIEW) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            modifier = Modifier.size(28.dp),
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                            )
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Shield,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "VaultLedger",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = when (state.currentTab) {
+                                            VaultTab.OVERVIEW -> "VaultLedger"
+                                            VaultTab.ANALYTICS -> "Analytics"
+                                            VaultTab.FRIENDS -> "Friends & Splits"
+                                            VaultTab.VAULT -> "Vault & Security"
+                                        },
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        )
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = vaultColors.borderSubtle.copy(alpha = 0.7f)
                         )
                     }
-                )
+                },
+            snackbarHost = {
+                SnackbarHost(snackbarHostState) { data ->
+                    VaultMotionSnackbar(snackbarData = data)
+                }
             },
-            snackbarHost = { SnackbarHost(snackbarHostState) },
             floatingActionButton = {
                 if (state.currentTab == VaultTab.OVERVIEW) {
                     FloatingActionButton(
                         onClick = { showExpenseSheet = true },
+                        shape = RoundedCornerShape(16.dp),
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
+                        elevation = FloatingActionButtonDefaults.elevation(
+                            defaultElevation = 4.dp,
+                            pressedElevation = 6.dp
+                        ),
                         modifier = Modifier.testTag("fab_add_expense")
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = "Log new expense")
@@ -584,55 +1017,75 @@ private fun AuthenticatedVaultShell(
             },
             bottomBar = {
                 if (!useNavRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        windowInsets = NavigationBarDefaults.windowInsets
-                    ) {
-                        val friendsAlertBadgeCount = friendsState.incomingPendingCount + state.splitsIOwe.size
-                        navItems.forEach { item ->
-                            val isSelected = state.currentTab == item.tab
-                            NavigationBarItem(
-                                selected = isSelected,
-                                onClick = {
-                                    viewModel.selectTab(item.tab)
-                                    if (item.tab == VaultTab.FRIENDS) {
-                                        friendsViewModel.onAppForegrounded()
-                                    }
-                                },
-                                alwaysShowLabel = true,
-                                icon = {
-                                    if (item.tab == VaultTab.FRIENDS && friendsAlertBadgeCount > 0) {
-                                        BadgedBox(
-                                            badge = {
-                                                Badge {
-                                                    Text(friendsAlertBadgeCount.coerceAtMost(99).toString())
+                    Column {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = vaultColors.borderSubtle
+                        )
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                            windowInsets = NavigationBarDefaults.windowInsets
+                        ) {
+                            val friendsAlertBadgeCount = friendsState.incomingPendingCount +
+                                state.splitsIOwe.size +
+                                chatHubState.totalUnreadCount
+                            val navItemColors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            navItems.forEach { item ->
+                                val isSelected = state.currentTab == item.tab
+                                NavigationBarItem(
+                                    selected = isSelected,
+                                    onClick = {
+                                        viewModel.selectTab(item.tab)
+                                        if (item.tab == VaultTab.FRIENDS) {
+                                            friendsViewModel.onAppForegrounded()
+                                        }
+                                    },
+                                    alwaysShowLabel = true,
+                                    colors = navItemColors,
+                                    icon = {
+                                        if (item.tab == VaultTab.FRIENDS && friendsAlertBadgeCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = MaterialTheme.colorScheme.error,
+                                                        contentColor = MaterialTheme.colorScheme.onError
+                                                    ) {
+                                                        Text(friendsAlertBadgeCount.coerceAtMost(99).toString())
+                                                    }
                                                 }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                                    contentDescription = item.label
+                                                )
                                             }
-                                        ) {
+                                        } else {
                                             Icon(
                                                 imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
                                                 contentDescription = item.label
                                             )
                                         }
-                                    } else {
-                                        Icon(
-                                            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = item.label
+                                    },
+                                    label = {
+                                        Text(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                    }
-                                },
-                                label = {
-                                    Text(
-                                        text = item.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag("nav_tab_${item.tab.name.lowercase()}")
-                            )
+                                    },
+                                    modifier = Modifier.testTag("nav_tab_${item.tab.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -644,66 +1097,107 @@ private fun AuthenticatedVaultShell(
                     .padding(innerPadding)
             ) {
                 if (useNavRail) {
-                    val friendsAlertBadgeCount = friendsState.incomingPendingCount + state.splitsIOwe.size
+                    val friendsAlertBadgeCount = friendsState.incomingPendingCount +
+                        state.splitsIOwe.size +
+                        chatHubState.totalUnreadCount
+                    val railColors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
+                        windowInsets = NavigationRailDefaults.windowInsets.union(
+                            WindowInsets.displayCutout.only(WindowInsetsSides.Start)
+                        ),
                         modifier = Modifier.fillMaxHeight()
                     ) {
-                        navItems.forEach { item ->
-                            val isSelected = state.currentTab == item.tab
-                            NavigationRailItem(
-                                selected = isSelected,
-                                onClick = {
-                                    viewModel.selectTab(item.tab)
-                                    if (item.tab == VaultTab.FRIENDS) {
-                                        friendsViewModel.onAppForegrounded()
-                                    }
-                                },
-                                alwaysShowLabel = true,
-                                icon = {
-                                    if (item.tab == VaultTab.FRIENDS && friendsAlertBadgeCount > 0) {
-                                        BadgedBox(
-                                            badge = {
-                                                Badge {
-                                                    Text(friendsAlertBadgeCount.coerceAtMost(99).toString())
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            navItems.forEach { item ->
+                                val isSelected = state.currentTab == item.tab
+                                NavigationRailItem(
+                                    selected = isSelected,
+                                    onClick = {
+                                        viewModel.selectTab(item.tab)
+                                        if (item.tab == VaultTab.FRIENDS) {
+                                            friendsViewModel.onAppForegrounded()
+                                        }
+                                    },
+                                    alwaysShowLabel = true,
+                                    colors = railColors,
+                                    icon = {
+                                        if (item.tab == VaultTab.FRIENDS && friendsAlertBadgeCount > 0) {
+                                            BadgedBox(
+                                                badge = {
+                                                    Badge(
+                                                        containerColor = MaterialTheme.colorScheme.error,
+                                                        contentColor = MaterialTheme.colorScheme.onError
+                                                    ) {
+                                                        Text(friendsAlertBadgeCount.coerceAtMost(99).toString())
+                                                    }
                                                 }
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                                                    contentDescription = item.label
+                                                )
                                             }
-                                        ) {
+                                        } else {
                                             Icon(
                                                 imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
                                                 contentDescription = item.label
                                             )
                                         }
-                                    } else {
-                                        Icon(
-                                            imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = item.label
+                                    },
+                                    label = {
+                                        Text(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                    }
-                                },
-                                label = {
-                                    Text(
-                                        text = item.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag("nav_tab_${item.tab.name.lowercase()}")
-                            )
+                                    },
+                                    modifier = Modifier.testTag("nav_tab_${item.tab.name.lowercase()}")
+                                )
+                            }
                         }
                     }
+                    VerticalDivider(
+                        thickness = 1.dp,
+                        color = vaultColors.borderSubtle
+                    )
                 }
 
                 Box(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .then(
+                            if (useNavRail) {
+                                Modifier.windowInsetsPadding(
+                                    WindowInsets.displayCutout.only(WindowInsetsSides.End)
+                                )
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .imePadding(),
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Column(
                         modifier = Modifier
-                            .widthIn(max = 680.dp)
+                            .widthIn(max = shellMetrics.maxContentWidth)
                             .fillMaxSize()
                     ) {
                         SyncStatusBanner(
@@ -715,14 +1209,27 @@ private fun AuthenticatedVaultShell(
                             onRetryClick = {
                                 viewModel.retrySync()
                                 friendsViewModel.retrySync()
+                            },
+                            onRefreshSessionClick = {
+                                viewModel.refreshSessionAndRetrySync()
+                                friendsViewModel.retrySync()
+                            },
+                            onSignOutAndReauthClick = {
+                                onSignedOut()
                             }
                         )
-                        Box(
+                        AnimatedContent(
+                            targetState = state.currentTab,
+                            transitionSpec = {
+                                fadeIn(animationSpec = tween(180)) togetherWith
+                                    fadeOut(animationSpec = tween(120))
+                            },
+                            label = "vault_tab_transition",
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxSize()
-                        ) {
-                            when (state.currentTab) {
+                        ) { activeTab ->
+                            when (activeTab) {
                                 VaultTab.OVERVIEW -> OverviewScreen(
                                     state = state,
                                     onAddExpenseClick = {
@@ -768,7 +1275,39 @@ private fun AuthenticatedVaultShell(
                                     },
                                     onOpenVaultTab = { viewModel.selectTab(VaultTab.VAULT) },
                                     onRetrySync = { viewModel.retrySync() },
-                                    onLoadMoreExpenses = { viewModel.loadMoreExpenses() }
+                                    onLoadMoreExpenses = { viewModel.loadMoreExpenses() },
+                                    onLogIncomeClick = {
+                                        editingIncome = null
+                                        showIncomeDialog = true
+                                    },
+                                    onAddAccountClick = {
+                                        editingAccount = null
+                                        showAccountDialog = true
+                                    },
+                                    onEditAccount = { acc ->
+                                        editingAccount = acc
+                                        showAccountDialog = true
+                                    },
+                                    onEditIncome = { inc ->
+                                        editingIncome = inc
+                                        showIncomeDialog = true
+                                    },
+                                    onDeleteIncome = { inc -> viewModel.deleteIncome(inc) },
+                                    onAddGoalClick = {
+                                        editingGoal = null
+                                        showGoalDialog = true
+                                    },
+                                    onContributeGoal = { goal -> contributingGoal = goal },
+                                    onEditGoal = { goal ->
+                                        editingGoal = goal
+                                        showGoalDialog = true
+                                    },
+                                    onDeleteGoal = { goal -> viewModel.deleteSavingsGoal(goal) },
+                                    onParseNlEntry = { rawText -> viewModel.parseNaturalLanguageEntry(rawText) },
+                                    onConfirmNlDraft = { draft -> viewModel.confirmNaturalLanguageDraft(draft) },
+                                    onDismissNlDraft = { viewModel.dismissNaturalLanguageDraft() },
+                                    onOpenCsvImport = { launchCsvImportPicker() },
+                                    onOpenFxConverter = { showFxConverterDialog = true }
                                 )
 
                             VaultTab.ANALYTICS -> AnalyticsScreen(
@@ -782,6 +1321,16 @@ private fun AuthenticatedVaultShell(
                                 onEditCategory = { cat -> editingCategory = cat },
                                 onDeleteCategory = { cat ->
                                     viewModel.requestSensitiveAction(SensitiveAction.DeleteCategory(cat))
+                                },
+                                onAnalyzeWithAi = { viewModel.analyzeFinancesWithAi() },
+                                onOpenCsvImport = { launchCsvImportPicker() },
+                                onOpenFxConverter = { showFxConverterDialog = true },
+                                onEditExpense = { exp ->
+                                    editingExpense = exp
+                                    showExpenseSheet = true
+                                },
+                                onConfirmRecurringBill = { bill ->
+                                    viewModel.logRecurringBillNow(bill)
                                 }
                             )
 
@@ -887,7 +1436,80 @@ private fun AuthenticatedVaultShell(
                                 onArchiveLedger = { ledger ->
                                     viewModel.requestSensitiveAction(SensitiveAction.ArchiveLedger(ledger))
                                 },
-                                onShareText = { sharePlainText(it) }
+                                onShareText = { sharePlainText(it) },
+                                chatHubState = chatHubState,
+                                onOpenChat = { friendUid, friendName, friendUsername ->
+                                    chatViewModel.openConversationWithFriend(
+                                        friendUid = friendUid,
+                                        friendName = friendName,
+                                        friendUsername = friendUsername
+                                    )
+                                },
+                                onSelectGroupSpace = { groupId -> viewModel.selectGroupSpace(groupId) },
+                                onCreateGroupSpace = { name, desc, members ->
+                                    viewModel.createGroupSpace(
+                                        name = name,
+                                        description = desc,
+                                        members = members,
+                                        memberUpiIds = chatHubState.upiIdsByFriendUid
+                                    )
+                                },
+                                onAddGroupExpense = { group, paidByUid, paidByName, title, cents, shareByUid, isSettlement, note, settlementStatus ->
+                                    viewModel.addGroupExpense(
+                                        group = group,
+                                        paidByUid = paidByUid,
+                                        paidByName = paidByName,
+                                        title = title,
+                                        amountCents = cents,
+                                        shareByUid = shareByUid,
+                                        isSettlement = isSettlement,
+                                        note = note,
+                                        settlementStatus = settlementStatus
+                                    )
+                                },
+                                onUpdateGroupMetadata = { groupId, name, desc, archived ->
+                                    viewModel.updateGroupMetadata(groupId, name, desc, archived)
+                                },
+                                onUpdateGroupMembers = { groupId, uids, names, upis ->
+                                    viewModel.updateGroupMembers(groupId, uids, names, upis)
+                                },
+                                onLeaveGroupSpace = { group ->
+                                    viewModel.leaveGroupSpace(group)
+                                },
+                                onDecideGroupSettlement = { group, expense, accept ->
+                                    viewModel.decideGroupSettlement(group, expense, accept)
+                                },
+                                onReverseGroupExpense = { group, expense, note ->
+                                    viewModel.reverseGroupExpense(group, expense, note)
+                                },
+                                onHydrateFriendProfile = { friendUid ->
+                                    friendsViewModel.hydrateFriendProfile(friendUid, forceRefresh = true)
+                                },
+                                onLaunchGroupTransferUpi = { group, transfer ->
+                                    val payeeUpi = group.memberUpiIds[transfer.toUid]
+                                        ?: chatHubState.upiIdsByFriendUid[transfer.toUid].orEmpty()
+                                    if (payeeUpi.isBlank()) {
+                                        viewModel.reportSplitPaymentFeedback(
+                                            message = "No saved UPI ID for ${transfer.toName}. Ask them to save their UPI ID in Vault settings, or pay via Chat.",
+                                            isError = true
+                                        )
+                                    } else {
+                                        viewModel.suppressNextAutoLock()
+                                        com.example.splits.UpiPaymentHelper.launchUpiPayment(
+                                            context = context,
+                                            payerUpiId = payeeUpi,
+                                            payerName = transfer.toName,
+                                            amountMinorUnits = transfer.amountCents,
+                                            currencyCode = group.currencyCode,
+                                            transactionNote = "VaultLedger Group: ${group.name}"
+                                        ).onFailure { err ->
+                                            viewModel.reportSplitPaymentFeedback(
+                                                message = err.localizedMessage ?: "Unable to open UPI app.",
+                                                isError = true
+                                            )
+                                        }
+                                    }
+                                }
                             )
 
                             VaultTab.VAULT -> VaultSecurityScreen(
@@ -955,6 +1577,20 @@ private fun AuthenticatedVaultShell(
                                 onSaveDefaultUpiId = { upi ->
                                     viewModel.saveDefaultUpiId(upi)
                                 },
+                                onToggleWidgetShowAmounts = { show ->
+                                    viewModel.setWidgetShowAmounts(show)
+                                },
+                                onCheckForUpdates = {
+                                    viewModel.checkForAppUpdate()
+                                },
+                                onOpenUpdateUrl = {
+                                    val url = state.appReleaseConfig?.updateUrl
+                                        ?: com.example.version.AppReleaseConfig.DEFAULT_UPDATE_URL
+                                    com.example.version.AppReleaseNotesCatalog.launchUpdateUrl(context, url)
+                                },
+                                onShowWhatsNew = {
+                                    viewModel.openWhatsNewDialog()
+                                },
                                 onRequestSignOut = {
                                     viewModel.requestSensitiveAction(SensitiveAction.SignOut)
                                 }
@@ -964,6 +1600,7 @@ private fun AuthenticatedVaultShell(
                     }
                 }
             }
+        }
         }
     }
 
@@ -1067,6 +1704,95 @@ private fun AuthenticatedVaultShell(
         )
     }
 
+    if (showAccountDialog || editingAccount != null) {
+        AccountEditorDialog(
+            initial = editingAccount,
+            currencyCode = activeCurrency,
+            onDismiss = {
+                showAccountDialog = false
+                editingAccount = null
+            },
+            onSave = { account ->
+                showAccountDialog = false
+                editingAccount = null
+                viewModel.saveAccount(account)
+            },
+            onDelete = { account ->
+                showAccountDialog = false
+                editingAccount = null
+                viewModel.deleteAccount(account)
+            }
+        )
+    }
+
+    if (showIncomeDialog || editingIncome != null) {
+        IncomeEditorDialog(
+            initial = editingIncome,
+            accounts = state.accounts,
+            currencyCode = activeCurrency,
+            onDismiss = {
+                showIncomeDialog = false
+                editingIncome = null
+            },
+            onSave = { income ->
+                showIncomeDialog = false
+                editingIncome = null
+                viewModel.saveIncome(income)
+            }
+        )
+    }
+
+    if (showGoalDialog || editingGoal != null) {
+        SavingsGoalEditorDialog(
+            initial = editingGoal,
+            currencyCode = activeCurrency,
+            onDismiss = {
+                showGoalDialog = false
+                editingGoal = null
+            },
+            onSave = { goal ->
+                showGoalDialog = false
+                editingGoal = null
+                viewModel.saveSavingsGoal(goal)
+            }
+        )
+    }
+
+    contributingGoal?.let { goal ->
+        ContributeToGoalDialog(
+            goal = goal,
+            currencyCode = activeCurrency,
+            onDismiss = { contributingGoal = null },
+            onContribute = { delta ->
+                contributingGoal = null
+                viewModel.contributeToSavingsGoal(goal, delta)
+            }
+        )
+    }
+
+    state.csvImportPreview?.let { preview ->
+        CsvImportPreviewDialog(
+            preview = preview,
+            categories = state.categories,
+            accounts = state.accounts,
+            currencyCode = activeCurrency,
+            isImporting = state.isImportingCsv,
+            onDismiss = { viewModel.dismissCsvPreview() },
+            onConfirmImport = { catId, accId ->
+                viewModel.confirmCsvImport(catId, accId)
+            }
+        )
+    }
+
+    if (showFxConverterDialog) {
+        MultiCurrencyConverterDialog(
+            homeCurrencyCode = activeCurrency,
+            customFxRates = state.customFxRates,
+            onSaveCustomRate = { code, rate -> viewModel.saveCustomFxRate(code, rate) },
+            onDismiss = { showFxConverterDialog = false }
+        )
+    }
+
     state.pendingSensitiveAction?.let { action ->
         TwoFactorChallengeDialog(
             action = action,
@@ -1075,6 +1801,38 @@ private fun AuthenticatedVaultShell(
             onDismiss = { viewModel.cancelSensitiveAction() },
             onVerify = { code -> viewModel.verifyAndExecuteSensitiveAction(code) }
         )
+    }
+
+    if (state.shouldShowBackupOnboarding && !showExpenseSheet && state.pendingSensitiveAction == null) {
+        com.example.ui.components.KeyBackupOnboardingDialog(
+            onSaveBackup = { passphrase ->
+                viewModel.backupVaultKeyWithPassphrase(passphrase)
+                viewModel.dismissBackupOnboarding()
+            },
+            onDismissForNow = {
+                viewModel.dismissBackupOnboarding()
+            }
+        )
+    } else if (state.showWhatsNewDialog && !showExpenseSheet && state.pendingSensitiveAction == null) {
+        com.example.ui.components.WhatsNewDialog(
+            versionName = com.example.BuildConfig.VERSION_NAME,
+            versionCode = com.example.BuildConfig.VERSION_CODE,
+            notes = com.example.version.AppReleaseNotesCatalog.highlightsFor(com.example.BuildConfig.VERSION_NAME),
+            onDismiss = { viewModel.dismissWhatsNewDialog() }
+        )
+    } else if (state.shouldShowOptionalUpdateDialog && !showExpenseSheet && state.pendingSensitiveAction == null) {
+        val cfg = state.appReleaseConfig
+        if (cfg != null) {
+            com.example.ui.components.OptionalUpdateDialog(
+                currentVersionName = com.example.BuildConfig.VERSION_NAME,
+                config = cfg,
+                onUpdateNow = {
+                    com.example.version.AppReleaseNotesCatalog.launchUpdateUrl(context, cfg.updateUrl)
+                    viewModel.dismissOptionalUpdate()
+                },
+                onLater = { viewModel.dismissOptionalUpdate() }
+            )
+        }
     }
 }
 

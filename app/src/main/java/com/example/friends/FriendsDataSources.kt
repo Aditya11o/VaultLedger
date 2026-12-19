@@ -66,6 +66,10 @@ interface FriendDiscoveryDataSource {
         excludeUid: String
     ): Result<PublicUserProfile?> = Result.success(null)
 
+    suspend fun getDirectoryProfileByUid(
+        uid: String
+    ): Result<PublicUserProfile?> = Result.success(null)
+
     suspend fun cleanupAccountDirectoryAndUsername(
         uid: String
     ): Result<Unit> = Result.failure(UnsupportedOperationException("Directory cleanup not supported by this data source."))

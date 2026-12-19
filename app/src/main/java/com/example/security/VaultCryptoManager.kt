@@ -24,7 +24,10 @@ data class DecryptedExpensePayload(
     val amountCents: Long,
     val note: String,
     val paymentMethod: String,
-    val receiptItems: List<String> = emptyList()
+    val receiptItems: List<String> = emptyList(),
+    val accountId: String = "",
+    val originalCurrencyCode: String = "",
+    val originalAmountCents: Long = 0L
 )
 
 data class WrappedCloudKey(
@@ -121,7 +124,7 @@ class VaultCryptoManager internal constructor(
         private const val PAYLOAD_VERSION_PREFIX = "v1:"
         private const val BINARY_ENVELOPE_VERSION: Byte = 1
         private const val KEY_LOCKED_REASON =
-            "Local vault key could not be unlocked. Restore your key using your cloud passphrase or 64-character recovery key."
+            "Your security key could not be unlocked on this device. Restore access using your backup passphrase or recovery key."
     }
 
     private val secureRandom = SecureRandom()
@@ -322,6 +325,11 @@ class VaultCryptoManager internal constructor(
             put("note", payload.note)
             put("paymentMethod", payload.paymentMethod)
             put("receiptItems", JSONArray(payload.receiptItems))
+            if (payload.accountId.isNotBlank()) put("accountId", payload.accountId)
+            if (payload.originalCurrencyCode.isNotBlank()) {
+                put("originalCurrencyCode", payload.originalCurrencyCode)
+                put("originalAmountCents", payload.originalAmountCents)
+            }
         }.toString()
         return encryptUtf8Payload(uid, json)
     }
@@ -343,7 +351,10 @@ class VaultCryptoManager internal constructor(
                 amountCents = obj.optLong("amountCents", 0L),
                 note = obj.optString("note", ""),
                 paymentMethod = obj.optString("paymentMethod", "Card"),
-                receiptItems = items
+                receiptItems = items,
+                accountId = obj.optString("accountId", ""),
+                originalCurrencyCode = obj.optString("originalCurrencyCode", ""),
+                originalAmountCents = obj.optLong("originalAmountCents", 0L)
             )
         }.getOrNull()
     }

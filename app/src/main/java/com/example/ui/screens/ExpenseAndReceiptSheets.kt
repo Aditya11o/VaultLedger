@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,24 +22,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ExpenseItem
@@ -68,15 +74,23 @@ import com.example.friends.FriendRecord
 import com.example.splits.SplitMath
 import com.example.splits.SplitType
 import com.example.splits.UpiPaymentHelper
+import com.example.ui.animation.ReceiptScanMotionState
+import com.example.ui.animation.ReceiptScanningAnimation
 import com.example.ui.components.CategoryColorHexOptions
 import com.example.ui.components.CategoryIconOptions
 import com.example.ui.components.ResponsiveButtonPair
 import com.example.ui.components.SecurityPill
+import com.example.ui.components.VaultFilterChip
+import com.example.ui.components.VaultInputShape
 import com.example.ui.components.VaultOutlinedButton
 import com.example.ui.components.VaultPrimaryButton
 import com.example.ui.components.VaultSpacing
+import com.example.ui.components.VaultStatusBadge
+import com.example.ui.components.VaultTonalButton
 import com.example.ui.components.categoryIconFor
 import com.example.ui.components.parseHexColor
+import com.example.ui.components.vaultTextFieldColors
+import com.example.ui.theme.VaultTheme
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -121,6 +135,8 @@ fun ExpenseEntryBottomSheet(
     val isEditMode = editingExpense != null
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val fractionDigits = LedgerFormatting.fractionDigitsFor(currencyCode)
+    val vaultColors = VaultTheme.colors
+    val metrics = VaultTheme.metrics
 
     var merchant by remember(editingExpense?.id) { mutableStateOf(editingExpense?.merchant.orEmpty()) }
     var amountText by remember(editingExpense?.id) {
@@ -177,17 +193,24 @@ fun ExpenseEntryBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(color = vaultColors.borderStrong)
+        }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = if (metrics.isSmallWidth) 16.dp else 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Sheet Title & Security Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -206,89 +229,106 @@ fun ExpenseEntryBottomSheet(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                SecurityPill(label = "AES-256", icon = Icons.Filled.Lock)
+                SecurityPill(label = "Private", icon = Icons.Filled.Lock)
             }
 
             // On-Device ML Kit OCR Receipt Scan Actions (hidden when editing an existing entry)
             if (!isEditMode) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = vaultColors.surfaceElevated,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.DocumentScanner,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = if (isScanningReceipt) "Scanning receipt on-device..." else "On-Device Receipt OCR",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (isScanningReceipt) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Text(
-                                text = "Extracting merchant, date, total, and items privately on-device...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "Runs 100% offline with ML Kit. Receipt copies stay encrypted on this device and are never uploaded.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        ResponsiveButtonPair(
-                            first = { btnModifier ->
-                                VaultOutlinedButton(
-                                    text = "Camera",
-                                    icon = Icons.Filled.CameraAlt,
-                                    onClick = onCaptureReceiptCamera,
-                                    modifier = btnModifier.testTag("sheet_camera_scan_button")
+                            Surface(
+                                modifier = Modifier.size(34.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DocumentScanner,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isScanningReceipt) "Scanning receipt..." else "Smart Receipt Scan",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                            },
-                            second = { btnModifier ->
-                                VaultOutlinedButton(
-                                    text = "Photos",
-                                    icon = Icons.Filled.PhotoLibrary,
-                                    onClick = onPickReceiptPhoto,
-                                    modifier = btnModifier.testTag("sheet_gallery_scan_button")
+                                Text(
+                                    text = "Scanned privately on your device",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        )
+                        }
+                        if (isScanningReceipt) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(vertical = 2.dp)
+                            ) {
+                                ReceiptScanningAnimation(
+                                    state = ReceiptScanMotionState.SCANNING,
+                                    size = 40.dp
+                                )
+                                Text(
+                                    text = "Reading merchant, date, total, and items...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        } else {
+                            ResponsiveButtonPair(
+                                first = { btnModifier ->
+                                    VaultTonalButton(
+                                        text = "Camera",
+                                        icon = Icons.Filled.CameraAlt,
+                                        minHeight = 44.dp,
+                                        onClick = onCaptureReceiptCamera,
+                                        modifier = btnModifier.testTag("sheet_camera_scan_button")
+                                    )
+                                },
+                                second = { btnModifier ->
+                                    VaultOutlinedButton(
+                                        text = "Photos",
+                                        icon = Icons.Filled.PhotoLibrary,
+                                        minHeight = 44.dp,
+                                        onClick = onPickReceiptPhoto,
+                                        modifier = btnModifier.testTag("sheet_gallery_scan_button")
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
-            }
 
             if (!isEditMode && scannedDraft != null) {
+                val hasWarnings = scannedDraft.warnings.isNotEmpty()
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (scannedDraft.warnings.isEmpty()) {
-                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                    } else {
-                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
-                    },
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = if (hasWarnings) vaultColors.warningContainer else vaultColors.infoContainer,
+                    border = BorderStroke(
+                        1.dp,
+                        (if (hasWarnings) vaultColors.warning else vaultColors.info).copy(alpha = 0.35f)
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("ocr_review_banner")
@@ -299,47 +339,53 @@ fun ExpenseEntryBottomSheet(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Info,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
+                            ReceiptScanningAnimation(
+                                state = if (hasWarnings) {
+                                    ReceiptScanMotionState.WARNING_OR_ERROR
+                                } else {
+                                    ReceiptScanMotionState.SUCCESS
+                                },
+                                size = 24.dp
                             )
                             Text(
                                 text = "Review & Confirm Before Saving",
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = if (hasWarnings) vaultColors.onWarningContainer else vaultColors.onInfoContainer
                             )
                         }
                         Text(
                             text = "Extracted date: ${LedgerFormatting.formatShortDate(occurredAtMs)}" +
                                 if (!scannedDraft.encryptedReceiptId.isNullOrBlank()) {
-                                    " · Local receipt copy encrypted (AES-256-GCM)"
+                                    " · Receipt copy saved privately"
                                 } else {
                                     ""
                                 },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = (if (hasWarnings) vaultColors.onWarningContainer else vaultColors.onInfoContainer).copy(alpha = 0.85f)
                         )
                         scannedDraft.warnings.forEach { warning ->
                             Text(
                                 text = "• $warning",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = if (hasWarnings) vaultColors.onWarningContainer else vaultColors.onInfoContainer
                             )
                         }
                     }
                 }
             }
 
+            // Primary Fields
             OutlinedTextField(
                 value = merchant,
                 onValueChange = { merchant = it },
                 label = { Text("Merchant / Payee") },
                 placeholder = { Text("e.g. Trader Joe's, Blue Bottle") },
                 singleLine = true,
+                shape = VaultInputShape,
+                colors = vaultTextFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("expense_merchant_input")
@@ -357,6 +403,8 @@ fun ExpenseEntryBottomSheet(
                 label = { Text("Amount ($currencyCode)") },
                 placeholder = { Text(if (fractionDigits == 0) "0" else "0.00") },
                 singleLine = true,
+                shape = VaultInputShape,
+                colors = vaultTextFieldColors(),
                 keyboardOptions = KeyboardOptions(
                     keyboardType = if (fractionDigits == 0) KeyboardType.Number else KeyboardType.Decimal
                 ),
@@ -365,81 +413,115 @@ fun ExpenseEntryBottomSheet(
                     .testTag("expense_amount_input")
             )
 
-            Text(
-                text = "Spending Category",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "SPENDING CATEGORY",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        VaultFilterChip(
+                            selected = selectedCategoryId == cat.id,
+                            onClick = { selectedCategoryId = cat.id },
+                            label = cat.name,
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = categoryIconFor(cat.iconKey),
+                                    contentDescription = null,
+                                    tint = parseHexColor(cat.colorHex),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "PAYMENT METHOD",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("UPI", "Card", "Cash", "Google Pay", "Bank Transfer").forEach { method ->
+                        VaultFilterChip(
+                            selected = paymentMethod.equals(method, ignoreCase = true),
+                            onClick = { paymentMethod = method },
+                            label = method
+                        )
+                    }
+                }
+            }
+
+            // Styled Expense Date Selector Row
+            Surface(
+                shape = VaultInputShape,
+                color = vaultColors.surfaceElevated,
+                border = BorderStroke(1.dp, vaultColors.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                categories.forEach { cat ->
-                    FilterChip(
-                        selected = selectedCategoryId == cat.id,
-                        onClick = { selectedCategoryId = cat.id },
-                        label = { Text(cat.name, maxLines = 1, softWrap = false) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = categoryIconFor(cat.iconKey),
-                                contentDescription = null,
-                                tint = parseHexColor(cat.colorHex),
-                                modifier = Modifier.size(16.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CalendarToday,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "TRANSACTION DATE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = LedgerFormatting.formatShortDate(occurredAtMs),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    )
-                }
-            }
-
-            Text(
-                text = "Payment Method",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf("UPI", "Card", "Cash", "Google Pay", "Bank Transfer").forEach { method ->
-                    FilterChip(
-                        selected = paymentMethod.equals(method, ignoreCase = true),
-                        onClick = { paymentMethod = method },
-                        label = { Text(method, maxLines = 1, softWrap = false) }
-                    )
-                }
-            }
-
-            // Expense Date Selector (Today / Yesterday / Calendar Picker)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Date: ${LedgerFormatting.formatShortDate(occurredAtMs)}",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                TextButton(
-                    onClick = { showDatePicker = true },
-                    modifier = Modifier.testTag("expense_pick_date_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.CalendarToday,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Change Date", maxLines = 1, softWrap = false)
+                    }
+                    TextButton(
+                        onClick = { showDatePicker = true },
+                        modifier = Modifier.testTag("expense_pick_date_button")
+                    ) {
+                        Text("Change Date", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
             OutlinedTextField(
                 value = note,
                 onValueChange = { note = it },
-                label = { Text("Notes (Encrypted)") },
-                placeholder = { Text("Optional memo or tags") },
+                label = { Text("Notes (Optional)") },
+                placeholder = { Text("Add a memo or tags") },
                 maxLines = 2,
+                shape = VaultInputShape,
+                colors = vaultTextFieldColors(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("expense_note_input")
@@ -447,8 +529,9 @@ fun ExpenseEntryBottomSheet(
 
             if (lineItems.isNotEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(14.dp),
+                    color = vaultColors.surfaceElevated,
+                    border = BorderStroke(1.dp, vaultColors.borderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -532,264 +615,300 @@ fun ExpenseEntryBottomSheet(
 
             // Optional Group Split & Automatic Due Reminders section (new expenses only)
             if (!isEditMode) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = vaultColors.surfaceElevated,
+                    border = BorderStroke(1.dp, vaultColors.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Split with Friends (Auto Reminders)",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (eligibleFriends.isEmpty()) {
-                        Text(
-                            text = "Connect registered friends by Name or Email in the Friends tab to split bills and send automatic payment reminders.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Text(
-                            text = "Select friends who shared this expense. Choose equal or custom amounts — they'll get reminders until Paid.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            eligibleFriends.forEach { friend ->
-                                val friendUid = friend.linkedUid ?: return@forEach
-                                val selected = friendUid in selectedFriendUids
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        val nextSet = if (selected) {
-                                            selectedFriendUids - friendUid
-                                        } else {
-                                            selectedFriendUids + friendUid
-                                        }
-                                        selectedFriendUids = nextSet
-                                        if (splitType == SplitType.CUSTOM) {
-                                            val nextFriends = eligibleFriends.filter { it.linkedUid in nextSet }
-                                            if (parsedMinorUnits != null && parsedMinorUnits > 0L && nextFriends.isNotEmpty()) {
-                                                seedEqualIntoCustomFields(parsedMinorUnits, nextFriends)
-                                            }
-                                        }
-                                    },
-                                    label = { Text(friend.displayName, maxLines = 1, softWrap = false) },
-                                    leadingIcon = if (selected) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Filled.Check,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    } else null,
-                                    modifier = Modifier.testTag("split_friend_chip_$friendUid")
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Filled.Group,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Split with Friends (Auto Reminders)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
-
-                        if (selectedFriends.isNotEmpty()) {
-                            // Equal vs Custom Split Mode Selector
+                        if (eligibleFriends.isEmpty()) {
+                            Text(
+                                text = "Connect registered friends by Name or Email in the Friends tab to split bills and send automatic payment reminders.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Text(
+                                text = "Select friends who shared this expense. Choose equal or custom amounts — reminders stop automatically once Paid.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                FilterChip(
-                                    selected = splitType == SplitType.EQUAL,
-                                    onClick = { splitType = SplitType.EQUAL },
-                                    label = { Text("Equal Split", maxLines = 1, softWrap = false) },
-                                    modifier = Modifier.testTag("split_mode_equal_chip")
-                                )
-                                FilterChip(
-                                    selected = splitType == SplitType.CUSTOM,
-                                    onClick = {
-                                        splitType = SplitType.CUSTOM
-                                        if (parsedMinorUnits != null && parsedMinorUnits > 0L &&
-                                            (payerCustomText.isBlank() && friendCustomTexts.isEmpty())
-                                        ) {
-                                            seedEqualIntoCustomFields(parsedMinorUnits, selectedFriends)
-                                        }
-                                    },
-                                    label = { Text("Custom Amounts", maxLines = 1, softWrap = false) },
-                                    modifier = Modifier.testTag("split_mode_custom_chip")
-                                )
-                            }
-
-                            if (splitType == SplitType.EQUAL && parsedMinorUnits != null && parsedMinorUnits > 0L) {
-                                val totalPeople = selectedFriends.size + 1
-                                val perFriend = SplitMath.previewPerFriendShareCents(
-                                    totalAmountCents = parsedMinorUnits,
-                                    selectedFriendCount = selectedFriends.size
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("split_preview_banner")
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = "Equal split: $totalPeople people (You + ${selectedFriends.size} friend${if (selectedFriends.size > 1) "s" else ""})",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "Each friend owes ${LedgerFormatting.formatCents(perFriend, currencyCode)} • Auto reminders stop once marked Paid.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            } else if (splitType == SplitType.CUSTOM) {
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("custom_split_editor")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "Assign exact share ($currencyCode)",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        if (parsedMinorUnits != null && parsedMinorUnits > 0L) {
-                                            TextButton(
-                                                onClick = { seedEqualIntoCustomFields(parsedMinorUnits, selectedFriends) },
-                                                modifier = Modifier.testTag("custom_split_autofill_equal")
-                                            ) {
-                                                Text("Auto-fill Equal", maxLines = 1, softWrap = false)
-                                            }
-                                        }
-                                    }
-
-                                    // Payer's own share (may be 0 if payer paid purely for friends)
-                                    OutlinedTextField(
-                                        value = payerCustomText,
-                                        onValueChange = { input ->
-                                            payerCustomText = if (fractionDigits == 0) {
-                                                input.filter { it.isDigit() }
+                                eligibleFriends.forEach { friend ->
+                                    val friendUid = friend.linkedUid ?: return@forEach
+                                    val selected = friendUid in selectedFriendUids
+                                    VaultFilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            val nextSet = if (selected) {
+                                                selectedFriendUids - friendUid
                                             } else {
-                                                input.filter { it.isDigit() || it == '.' }
+                                                selectedFriendUids + friendUid
+                                            }
+                                            selectedFriendUids = nextSet
+                                            if (splitType == SplitType.CUSTOM) {
+                                                val nextFriends = eligibleFriends.filter { it.linkedUid in nextSet }
+                                                if (parsedMinorUnits != null && parsedMinorUnits > 0L && nextFriends.isNotEmpty()) {
+                                                    seedEqualIntoCustomFields(parsedMinorUnits, nextFriends)
+                                                }
                                             }
                                         },
-                                        label = { Text("Your Share (Paid by You, 0 allowed)") },
-                                        placeholder = { Text(if (fractionDigits == 0) "0" else "0.00") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(
-                                            keyboardType = if (fractionDigits == 0) KeyboardType.Number else KeyboardType.Decimal
-                                        ),
+                                        label = friend.displayName,
+                                        leadingIcon = if (selected) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        } else null,
+                                        modifier = Modifier.testTag("split_friend_chip_$friendUid")
+                                    )
+                                }
+                            }
+
+                            if (selectedFriends.isNotEmpty()) {
+                                // Equal vs Custom Split Mode Selector
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    VaultFilterChip(
+                                        selected = splitType == SplitType.EQUAL,
+                                        onClick = { splitType = SplitType.EQUAL },
+                                        label = "Equal Split",
+                                        modifier = Modifier.testTag("split_mode_equal_chip")
+                                    )
+                                    VaultFilterChip(
+                                        selected = splitType == SplitType.CUSTOM,
+                                        onClick = {
+                                            splitType = SplitType.CUSTOM
+                                            if (parsedMinorUnits != null && parsedMinorUnits > 0L &&
+                                                (payerCustomText.isBlank() && friendCustomTexts.isEmpty())
+                                            ) {
+                                                seedEqualIntoCustomFields(parsedMinorUnits, selectedFriends)
+                                            }
+                                        },
+                                        label = "Custom Amounts",
+                                        modifier = Modifier.testTag("split_mode_custom_chip")
+                                    )
+                                }
+
+                                if (splitType == SplitType.EQUAL && parsedMinorUnits != null && parsedMinorUnits > 0L) {
+                                    val totalPeople = selectedFriends.size + 1
+                                    val perFriend = SplitMath.previewPerFriendShareCents(
+                                        totalAmountCents = parsedMinorUnits,
+                                        selectedFriendCount = selectedFriends.size
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .testTag("custom_split_input_payer")
-                                    )
+                                            .testTag("split_preview_banner")
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Text(
+                                                text = "Equal split: $totalPeople people (You + ${selectedFriends.size} friend${if (selectedFriends.size > 1) "s" else ""})",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                            Text(
+                                                text = "Each friend owes ${LedgerFormatting.formatCents(perFriend, currencyCode)} • Auto reminders stop once marked Paid.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                            )
+                                        }
+                                    }
+                                } else if (splitType == SplitType.CUSTOM) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("custom_split_editor")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Assign exact share ($currencyCode)",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(end = 8.dp)
+                                            )
+                                            if (parsedMinorUnits != null && parsedMinorUnits > 0L) {
+                                                TextButton(
+                                                    onClick = { seedEqualIntoCustomFields(parsedMinorUnits, selectedFriends) },
+                                                    modifier = Modifier.testTag("custom_split_autofill_equal")
+                                                ) {
+                                                    Text("Auto-fill Equal", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
 
-                                    // Each selected friend's custom share
-                                    selectedFriends.forEach { friend ->
-                                        val fUid = friend.linkedUid ?: return@forEach
-                                        val currentVal = friendCustomTexts[fUid].orEmpty()
+                                        // Payer's own share (may be 0 if payer paid purely for friends)
                                         OutlinedTextField(
-                                            value = currentVal,
+                                            value = payerCustomText,
                                             onValueChange = { input ->
-                                                val sanitized = if (fractionDigits == 0) {
+                                                payerCustomText = if (fractionDigits == 0) {
                                                     input.filter { it.isDigit() }
                                                 } else {
                                                     input.filter { it.isDigit() || it == '.' }
                                                 }
-                                                friendCustomTexts = friendCustomTexts + (fUid to sanitized)
                                             },
-                                            label = { Text("${friend.displayName}'s Share ($currencyCode)") },
+                                            label = { Text("Your Share (Paid by You, 0 allowed)") },
                                             placeholder = { Text(if (fractionDigits == 0) "0" else "0.00") },
                                             singleLine = true,
+                                            shape = VaultInputShape,
+                                            colors = vaultTextFieldColors(),
                                             keyboardOptions = KeyboardOptions(
                                                 keyboardType = if (fractionDigits == 0) KeyboardType.Number else KeyboardType.Decimal
                                             ),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .testTag("custom_split_input_$fUid")
+                                                .testTag("custom_split_input_payer")
                                         )
-                                    }
 
-                                    // Live balance validation banner
-                                    if (parsedMinorUnits != null && parsedMinorUnits > 0L) {
-                                        val isBalancedAndValid = customBalance.isExactMatch &&
-                                            parsedPayerCustomCents != null &&
-                                            allFriendCustomValid
-                                        val bannerColor = when {
-                                            isBalancedAndValid -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                                            customBalance.remainingCents < 0L -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
-                                            else -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
-                                        }
-                                        val bannerText = when {
-                                            isBalancedAndValid ->
-                                                "Exact match ✓ Total ${LedgerFormatting.formatCents(parsedMinorUnits, currencyCode)}"
-                                            customBalance.isExactMatch && !allFriendCustomValid ->
-                                                "Each selected friend must have an amount greater than 0."
-                                            customBalance.remainingCents > 0L ->
-                                                "${LedgerFormatting.formatCents(customBalance.remainingCents, currencyCode)} left to assign (Assigned ${LedgerFormatting.formatCents(customBalance.assignedCents, currencyCode)} of ${LedgerFormatting.formatCents(parsedMinorUnits, currencyCode)})"
-                                            else ->
-                                                "Over by ${LedgerFormatting.formatCents(-customBalance.remainingCents, currencyCode)} — reduce shares to match total"
-                                        }
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = bannerColor,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("custom_split_balance_banner")
-                                        ) {
-                                            Text(
-                                                text = bannerText,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(10.dp)
+                                        // Each selected friend's custom share
+                                        selectedFriends.forEach { friend ->
+                                            val fUid = friend.linkedUid ?: return@forEach
+                                            val currentVal = friendCustomTexts[fUid].orEmpty()
+                                            OutlinedTextField(
+                                                value = currentVal,
+                                                onValueChange = { input ->
+                                                    val sanitized = if (fractionDigits == 0) {
+                                                        input.filter { it.isDigit() }
+                                                    } else {
+                                                        input.filter { it.isDigit() || it == '.' }
+                                                    }
+                                                    friendCustomTexts = friendCustomTexts + (fUid to sanitized)
+                                                },
+                                                label = { Text("${friend.displayName}'s Share ($currencyCode)") },
+                                                placeholder = { Text(if (fractionDigits == 0) "0" else "0.00") },
+                                                singleLine = true,
+                                                shape = VaultInputShape,
+                                                colors = vaultTextFieldColors(),
+                                                keyboardOptions = KeyboardOptions(
+                                                    keyboardType = if (fractionDigits == 0) KeyboardType.Number else KeyboardType.Decimal
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("custom_split_input_$fUid")
                                             )
+                                        }
+
+                                        // Live balance validation banner
+                                        if (parsedMinorUnits != null && parsedMinorUnits > 0L) {
+                                            val isBalancedAndValid = customBalance.isExactMatch &&
+                                                parsedPayerCustomCents != null &&
+                                                allFriendCustomValid
+                                            val bannerColor = when {
+                                                isBalancedAndValid -> vaultColors.positiveContainer
+                                                customBalance.remainingCents < 0L -> MaterialTheme.colorScheme.errorContainer
+                                                else -> vaultColors.warningContainer
+                                            }
+                                            val bannerContentColor = when {
+                                                isBalancedAndValid -> vaultColors.onPositiveContainer
+                                                customBalance.remainingCents < 0L -> MaterialTheme.colorScheme.onErrorContainer
+                                                else -> vaultColors.onWarningContainer
+                                            }
+                                            val bannerBorderColor = when {
+                                                isBalancedAndValid -> vaultColors.positive
+                                                customBalance.remainingCents < 0L -> MaterialTheme.colorScheme.error
+                                                else -> vaultColors.warning
+                                            }
+                                            val bannerText = when {
+                                                isBalancedAndValid ->
+                                                    "Exact match ✓ Total ${LedgerFormatting.formatCents(parsedMinorUnits, currencyCode)}"
+                                                customBalance.isExactMatch && !allFriendCustomValid ->
+                                                    "Each selected friend must have an amount greater than 0."
+                                                customBalance.remainingCents > 0L ->
+                                                    "${LedgerFormatting.formatCents(customBalance.remainingCents, currencyCode)} left to assign (Assigned ${LedgerFormatting.formatCents(customBalance.assignedCents, currencyCode)} of ${LedgerFormatting.formatCents(parsedMinorUnits, currencyCode)})"
+                                                else ->
+                                                    "Over by ${LedgerFormatting.formatCents(-customBalance.remainingCents, currencyCode)} — reduce shares to match total"
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = bannerColor,
+                                                border = BorderStroke(1.dp, bannerBorderColor.copy(alpha = 0.35f)),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("custom_split_balance_banner")
+                                            ) {
+                                                Text(
+                                                    text = bannerText,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = bannerContentColor,
+                                                    modifier = Modifier.padding(12.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
 
-                            // Optional UPI ID for 1-tap Pay via UPI shortcut
-                            OutlinedTextField(
-                                value = payerUpiIdText,
-                                onValueChange = { payerUpiIdText = it.take(80) },
-                                label = { Text("Your UPI ID (Optional — for 1-tap UPI Pay)") },
-                                placeholder = { Text("e.g. yourname@okicici or 9876543210@ybl") },
-                                singleLine = true,
-                                isError = !isUpiValidOrBlank,
-                                supportingText = {
-                                    Text(
-                                        text = if (!isUpiValidOrBlank) {
-                                            "Enter a valid UPI ID (e.g. name@okhdfcbank) or leave empty."
-                                        } else {
-                                            "Saved for future splits so friends can tap 'Pay via UPI' with exact amount pre-filled."
-                                        }
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("split_payer_upi_input")
-                            )
+                                // Optional UPI ID for 1-tap Pay via UPI shortcut
+                                OutlinedTextField(
+                                    value = payerUpiIdText,
+                                    onValueChange = { payerUpiIdText = it.take(80) },
+                                    label = { Text("Your UPI ID (Optional — for 1-tap UPI Pay)") },
+                                    placeholder = { Text("e.g. yourname@okicici or 9876543210@ybl") },
+                                    singleLine = true,
+                                    shape = VaultInputShape,
+                                    colors = vaultTextFieldColors(),
+                                    isError = !isUpiValidOrBlank,
+                                    supportingText = {
+                                        Text(
+                                            text = if (!isUpiValidOrBlank) {
+                                                "Enter a valid UPI ID (e.g. name@okhdfcbank) or leave empty."
+                                            } else {
+                                                "Saved for future splits so friends can tap 'Pay via UPI' with exact amount pre-filled."
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("split_payer_upi_input")
+                                )
+                            }
                         }
                     }
                 }
-            }
             }
 
             val busy = isScanningReceipt || isSubmitting || hasSubmitted
@@ -807,15 +926,15 @@ fun ExpenseEntryBottomSheet(
 
             VaultPrimaryButton(
                 text = when {
-                    isSubmitting || hasSubmitted -> "Encrypting & Saving..."
-                    isEditMode -> "Update & Re-Encrypt Expense"
+                    isSubmitting || hasSubmitted -> "Saving..."
+                    isEditMode -> "Update Expense"
                     selectedFriends.isNotEmpty() && splitType == SplitType.CUSTOM ->
                         "Save & Custom Split (${selectedFriends.size} Friend${if (selectedFriends.size > 1) "s" else ""})"
                     selectedFriends.isNotEmpty() ->
                         "Save & Split (${selectedFriends.size} Friend${if (selectedFriends.size > 1) "s" else ""})"
-                    else -> "Encrypt & Save Expense"
+                    else -> "Save Expense"
                 },
-                icon = Icons.Filled.Lock,
+                icon = Icons.Filled.Check,
                 onClick = {
                     val minorUnits = parsedMinorUnits ?: return@VaultPrimaryButton
                     if (hasSubmitted || isSubmitting) return@VaultPrimaryButton
@@ -861,6 +980,10 @@ fun ExpenseEntryBottomSheet(
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = occurredAtMs)
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
+            shape = MaterialTheme.shapes.extraLarge,
+            colors = DatePickerDefaults.colors(
+                containerColor = MaterialTheme.colorScheme.surface
+            ),
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -870,7 +993,7 @@ fun ExpenseEntryBottomSheet(
                         showDatePicker = false
                     }
                 ) {
-                    Text("Set Date", maxLines = 1, softWrap = false)
+                    Text("Set Date", maxLines = 1, softWrap = false, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -879,7 +1002,12 @@ fun ExpenseEntryBottomSheet(
                 }
             }
         ) {
-            DatePicker(state = datePickerState)
+            DatePicker(
+                state = datePickerState,
+                colors = DatePickerDefaults.colors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            )
         }
     }
 }
@@ -908,10 +1036,38 @@ fun BudgetSettingsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Monthly Budget & Alerts", style = MaterialTheme.typography.titleLarge) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
+        icon = {
+            Surface(
+                modifier = Modifier.size(48.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.AccountBalanceWallet,
+                        contentDescription = "Monthly Budget & Alerts",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        },
+        title = {
+            Text(
+                text = "Monthly Budget & Alerts",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+        },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 OutlinedTextField(
@@ -925,6 +1081,8 @@ fun BudgetSettingsDialog(
                     },
                     label = { Text("Monthly Budget Cap ($currency)") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (fractionDigits == 0) KeyboardType.Number else KeyboardType.Decimal
                     ),
@@ -933,30 +1091,67 @@ fun BudgetSettingsDialog(
                         .testTag("monthly_budget_input")
                 )
 
-                Column {
-                    Text(
-                        text = "Warning Alert at ${threshold.roundToInt()}%",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Slider(
-                        value = threshold,
-                        onValueChange = { threshold = it },
-                        valueRange = 50f..100f,
-                        steps = 9
-                    )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = VaultTheme.colors.surfaceElevated,
+                    border = BorderStroke(1.dp, VaultTheme.colors.borderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Warning Alert Threshold",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            )
+                            VaultStatusBadge(
+                                label = "${threshold.roundToInt()}%",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Slider(
+                            value = threshold,
+                            onValueChange = { threshold = it },
+                            valueRange = 50f..100f,
+                            steps = 9,
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = VaultTheme.colors.borderStrong
+                            )
+                        )
+                    }
                 }
 
-                Text("Display Currency", style = MaterialTheme.typography.titleSmall)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf("USD", "EUR", "GBP", "INR", "CAD", "JPY").forEach { code ->
-                        FilterChip(
-                            selected = currency == code,
-                            onClick = { currency = code },
-                            label = { Text(code, maxLines = 1, softWrap = false) }
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "DISPLAY CURRENCY",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("USD", "EUR", "GBP", "INR", "CAD", "JPY").forEach { code ->
+                            VaultFilterChip(
+                                selected = currency == code,
+                                onClick = { currency = code },
+                                label = code
+                            )
+                        }
                     }
                 }
             }
@@ -995,6 +1190,7 @@ fun CategoryEditorDialog(
     onSave: (SpendingCategory) -> Unit
 ) {
     val fractionDigits = LedgerFormatting.fractionDigitsFor(currencyCode)
+    val vaultColors = VaultTheme.colors
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var budgetText by remember {
         mutableStateOf(
@@ -1010,19 +1206,44 @@ fun CategoryEditorDialog(
         )
     }
     var iconKey by remember { mutableStateOf(initial?.iconKey ?: "category") }
-    var colorHex by remember { mutableStateOf(initial?.colorHex ?: "#10B981") }
+    var colorHex by remember { mutableStateOf(initial?.colorHex ?: "#36C98F") }
+    val previewColor = parseHexColor(colorHex)
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
+        icon = {
+            Surface(
+                modifier = Modifier.size(50.dp),
+                shape = RoundedCornerShape(15.dp),
+                color = previewColor.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, previewColor.copy(alpha = 0.42f))
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = categoryIconFor(iconKey),
+                        contentDescription = null,
+                        tint = previewColor,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        },
         title = {
             Text(
                 text = if (initial == null) "New Category" else "Edit Category",
-                style = MaterialTheme.typography.titleLarge
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
             )
         },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 OutlinedTextField(
@@ -1031,6 +1252,8 @@ fun CategoryEditorDialog(
                     label = { Text("Category Name") },
                     placeholder = { Text("e.g. Subscriptions, Gym, Travel") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("category_name_input")
@@ -1047,6 +1270,8 @@ fun CategoryEditorDialog(
                     },
                     label = { Text("Monthly Budget Limit ($currencyCode)") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (fractionDigits == 0) KeyboardType.Number else KeyboardType.Decimal
                     ),
@@ -1055,64 +1280,88 @@ fun CategoryEditorDialog(
                         .testTag("category_budget_input")
                 )
 
-                Text("Accent Color", style = MaterialTheme.typography.titleSmall)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    CategoryColorHexOptions.forEach { hex ->
-                        val c = parseHexColor(hex)
-                        val selected = colorHex.equals(hex, ignoreCase = true)
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable { colorHex = hex },
-                            contentAlignment = Alignment.Center
-                        ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "ACCENT COLOR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CategoryColorHexOptions.forEach { hex ->
+                            val c = parseHexColor(hex)
+                            val selected = colorHex.equals(hex, ignoreCase = true)
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(c),
+                                    .clickable { colorHex = hex },
                                 contentAlignment = Alignment.Center
                             ) {
-                                if (selected) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Check,
-                                        contentDescription = "Selected color",
-                                        tint = Color.Black,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                Surface(
+                                    modifier = Modifier.size(38.dp),
+                                    shape = CircleShape,
+                                    color = if (selected) c.copy(alpha = 0.22f) else Color.Transparent,
+                                    border = if (selected) BorderStroke(1.5.dp, c) else null
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(c),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = "Selected color",
+                                                    tint = Color.Black,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                Text("Icon", style = MaterialTheme.typography.titleSmall)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CategoryIconOptions.forEach { (key, vector) ->
-                        val selected = iconKey == key
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) parseHexColor(colorHex).copy(alpha = 0.22f)
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            border = if (selected) BorderStroke(1.5.dp, parseHexColor(colorHex)) else null,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clickable { iconKey = key }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = vector,
-                                    contentDescription = key,
-                                    tint = if (selected) parseHexColor(colorHex) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "ICON",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CategoryIconOptions.forEach { (key, vector) ->
+                            val selected = iconKey == key
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) previewColor.copy(alpha = 0.18f)
+                                else vaultColors.surfaceElevated,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) previewColor else vaultColors.borderSubtle
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clickable { iconKey = key }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = vector,
+                                        contentDescription = key,
+                                        tint = if (selected) previewColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }

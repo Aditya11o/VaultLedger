@@ -1,0 +1,38 @@
+rules_version = '2';
+
+// Zero-trust Firebase Storage rules for E2EE VaultLedger chat media.
+// Only verified conversation participants may read or write encrypted `.enc` blobs.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isVerifiedUser() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isConversationParticipant(conversationId) {
+      let conv = firestore.get(
+        /databases/ai-studio-android-pennywis-7224c73a-f6f7-4647-8b1a-cc3ae27e3d36/documents/conversations/$(conversationId)
+      );
+      return conv != null && (request.auth.uid in conv.data.participantUids);
+    }
+
+    match /chat_media/{conversationId}/{mediaFile} {
+      allow read: if isVerifiedUser()
+        && conversationId.matches('^conv_[A-Za-z0-9_]+$')
+        && isConversationParticipant(conversationId);
+
+      allow write: if isVerifiedUser()
+        && conversationId.matches('^conv_[A-Za-z0-9_]+$')
+        && mediaFile.matches('^[A-Za-z0-9_-]{8,80}\\.enc$')
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 2 * 1024 * 1024
+        && isConversationParticipant(conversationId);
+
+      allow delete: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

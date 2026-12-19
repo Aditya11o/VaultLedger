@@ -27,7 +27,8 @@ sealed interface AuthSessionState {
     data class AuthenticatedVerified(
         val uid: String,
         val email: String,
-        val displayName: String
+        val displayName: String,
+        val sessionId: Long = 0L
     ) : AuthSessionState
 }
 

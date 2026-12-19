@@ -1,21 +1,26 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -31,7 +36,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,18 +51,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.DefaultCategories
 import com.example.data.LedgerFormatting
 import com.example.data.RecurringBill
 import com.example.data.RecurringCadence
 import com.example.data.RecurringScheduleMath
 import com.example.data.SpendingCategory
+import com.example.ui.animation.SuccessAnimation
+import com.example.ui.theme.VaultTheme
 
 /**
  * Compact encrypted Recurring Bills card on OverviewScreen for rent, subscriptions,
@@ -77,19 +83,18 @@ fun RecurringBillsSection(
     onDeleteBill: (RecurringBill) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val vaultColors = VaultTheme.colors
     val categoryMap = remember(categories) { categories.associateBy { it.id } }
     val dueCount = remember(bills) { bills.count { RecurringScheduleMath.isDueNow(it) } }
     var expanded by remember(bills.size, dueCount) { mutableStateOf(dueCount > 0 || bills.size <= 3) }
 
     VaultCard(
-        accentBorder = if (dueCount > 0) {
-            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f)
-        } else null,
+        accentBorder = if (dueCount > 0) vaultColors.info.copy(alpha = 0.48f) else null,
         modifier = modifier.testTag("recurring_bills_section")
     ) {
         Column(
             modifier = Modifier.padding(VaultSpacing.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -100,44 +105,66 @@ fun RecurringBillsSection(
             ) {
                 Row(
                     modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (dueCount > 0) MaterialTheme.colorScheme.tertiaryContainer
-                                else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                            ),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        modifier = Modifier.size(40.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (dueCount > 0) vaultColors.infoContainer else MaterialTheme.colorScheme.primaryContainer
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Autorenew,
-                            contentDescription = "Recurring bills",
-                            tint = if (dueCount > 0) MaterialTheme.colorScheme.onTertiaryContainer
-                            else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Autorenew,
+                                contentDescription = "Recurring bills",
+                                tint = if (dueCount > 0) vaultColors.info else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (dueCount > 0) {
-                                "Recurring Bills ($dueCount due)"
-                            } else {
-                                "Recurring Bills (${bills.size})"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Recurring Bills",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (dueCount > 0) {
+                                VaultStatusBadge(
+                                    label = "$dueCount due",
+                                    tint = vaultColors.info,
+                                    containerColor = vaultColors.infoContainer
+                                )
+                            } else if (bills.isNotEmpty()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    SuccessAnimation(
+                                        size = 18.dp,
+                                        tintOverride = MaterialTheme.colorScheme.primary
+                                    )
+                                    VaultStatusBadge(
+                                        label = "${bills.size} up to date",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             text = if (bills.isEmpty()) {
-                                "Track rent, subscriptions, or daily commute"
+                                "Schedule rent, subscriptions, or commute"
                             } else {
-                                "AES-256 encrypted • 1-tap Log Now"
+                                "Scheduled bills · 1-tap quick log"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -157,25 +184,30 @@ fun RecurringBillsSection(
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add", maxLines = 1, softWrap = false)
+                        Text("Add", maxLines = 1, softWrap = false, fontWeight = FontWeight.SemiBold)
                     }
                     if (bills.isNotEmpty()) {
                         IconButton(
                             onClick = { expanded = !expanded },
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                                contentDescription = if (expanded) "Collapse recurring bills" else "Expand recurring bills"
+                                contentDescription = if (expanded) "Collapse recurring bills" else "Expand recurring bills",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
             }
 
-            if (expanded && bills.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AnimatedVisibility(
+                visible = expanded && bills.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(color = vaultColors.borderSubtle)
                     bills.forEach { bill ->
                         RecurringBillRow(
                             bill = bill,
@@ -205,27 +237,25 @@ private fun RecurringBillRow(
     onToggleActive: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val vaultColors = VaultTheme.colors
     val isDue = RecurringScheduleMath.isDueNow(bill)
     val badgeText = RecurringScheduleMath.formatDueBadge(bill)
-    val accent = parseHexColor(category?.colorHex ?: "#10B981")
+    val accent = parseHexColor(category?.colorHex ?: "#36C98F")
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (isDue) {
-            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        },
-        border = if (isDue) {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
-        } else null,
+        color = if (isDue) vaultColors.infoContainer.copy(alpha = 0.42f) else vaultColors.surfaceElevated,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isDue) vaultColors.info.copy(alpha = 0.4f) else vaultColors.borderSubtle
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("recurring_bill_row_${bill.id}")
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -237,21 +267,25 @@ private fun RecurringBillRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(accent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        modifier = Modifier.size(36.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = accent.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.25f))
                     ) {
-                        Icon(
-                            imageVector = categoryIconFor(category?.iconKey ?: "home"),
-                            contentDescription = category?.name ?: "Recurring bill",
-                            tint = accent,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = categoryIconFor(category?.iconKey ?: "home"),
+                                contentDescription = category?.name ?: "Recurring bill",
+                                tint = accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         Text(
                             text = bill.title,
                             style = MaterialTheme.typography.titleSmall,
@@ -260,83 +294,139 @@ private fun RecurringBillRow(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${bill.cadence.label} • $badgeText • ${bill.paymentMethod}",
+                            text = "${bill.cadence.label} · $badgeText · ${bill.paymentMethod}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isDue) MaterialTheme.colorScheme.tertiary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isDue) vaultColors.info else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (bill.decryptionError) "Locked"
-                    else LedgerFormatting.formatCents(bill.amountCents, currencyCode),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    softWrap = false
+                FittedAmountText(
+                    text = if (bill.decryptionError) "Locked" else LedgerFormatting.formatCents(bill.amountCents, currencyCode),
+                    color = if (bill.decryptionError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    baseFontSize = 15.sp,
+                    minFontSize = 12.sp
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                VaultPrimaryButton(
-                    text = if (isDue) "Log Due Bill" else "Log Now",
-                    icon = Icons.Filled.Check,
-                    enabled = !isMutating && !bill.decryptionError,
-                    minHeight = 40.dp,
-                    onClick = onLogNow,
-                    modifier = Modifier.testTag("log_recurring_now_${bill.id}")
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onToggleActive,
-                        enabled = !isMutating,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("toggle_recurring_${bill.id}")
+            val metrics = VaultTheme.metrics
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stackActions = maxWidth < 296.dp || metrics.fontScale > 1.2f
+                val actionButtons: @Composable () -> Unit = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.End
                     ) {
-                        Icon(
-                            imageVector = if (bill.active) Icons.Filled.PauseCircleOutline else Icons.Filled.PlayCircleOutline,
-                            contentDescription = if (bill.active) "Pause recurring bill" else "Resume recurring bill",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    if (!bill.decryptionError) {
                         IconButton(
-                            onClick = onEdit,
+                            onClick = onToggleActive,
                             enabled = !isMutating,
                             modifier = Modifier
-                                .size(44.dp)
-                                .testTag("edit_recurring_${bill.id}")
+                                .size(48.dp)
+                                .testTag("toggle_recurring_${bill.id}")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Edit,
-                                contentDescription = "Edit recurring bill",
+                                imageVector = if (bill.active) Icons.Filled.PauseCircleOutline else Icons.Filled.PlayCircleOutline,
+                                contentDescription = if (bill.active) "Pause recurring bill" else "Resume recurring bill",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        if (!bill.decryptionError) {
+                            IconButton(
+                                onClick = onEdit,
+                                enabled = !isMutating,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("edit_recurring_${bill.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Edit recurring bill",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            enabled = !isMutating,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("delete_recurring_${bill.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "Delete recurring bill",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onDelete,
-                        enabled = !isMutating,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .testTag("delete_recurring_${bill.id}")
+                }
+
+                if (stackActions) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteOutline,
-                            contentDescription = "Delete recurring bill",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        if (isDue) {
+                            VaultPrimaryButton(
+                                text = "Log Due Bill",
+                                icon = Icons.Filled.Check,
+                                enabled = !isMutating && !bill.decryptionError,
+                                minHeight = 44.dp,
+                                onClick = onLogNow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("log_recurring_now_${bill.id}")
+                            )
+                        } else {
+                            VaultTonalButton(
+                                text = "Log Now",
+                                icon = Icons.Filled.Check,
+                                enabled = !isMutating && !bill.decryptionError,
+                                minHeight = 44.dp,
+                                onClick = onLogNow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("log_recurring_now_${bill.id}")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            actionButtons()
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isDue) {
+                            VaultPrimaryButton(
+                                text = "Log Due Bill",
+                                icon = Icons.Filled.Check,
+                                enabled = !isMutating && !bill.decryptionError,
+                                minHeight = 42.dp,
+                                onClick = onLogNow,
+                                modifier = Modifier.testTag("log_recurring_now_${bill.id}")
+                            )
+                        } else {
+                            VaultTonalButton(
+                                text = "Log Now",
+                                icon = Icons.Filled.Check,
+                                enabled = !isMutating && !bill.decryptionError,
+                                minHeight = 42.dp,
+                                onClick = onLogNow,
+                                modifier = Modifier.testTag("log_recurring_now_${bill.id}")
+                            )
+                        }
+                        actionButtons()
                     }
                 }
             }
@@ -379,6 +469,8 @@ fun RecurringBillEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -387,15 +479,17 @@ fun RecurringBillEditorDialog(
                 Text(
                     text = if (initial == null) "New Recurring Bill" else "Edit Recurring Bill",
                     style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                SecurityPill(label = "AES-256", icon = Icons.Filled.Lock)
+                SecurityPill(label = "Private", icon = Icons.Filled.Lock)
             }
         },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .imePadding()
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -405,6 +499,8 @@ fun RecurringBillEditorDialog(
                     label = { Text("Bill Name") },
                     placeholder = { Text("e.g. House Rent, Netflix, Metro Pass") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("recurring_title_input")
@@ -422,6 +518,8 @@ fun RecurringBillEditorDialog(
                     label = { Text("Amount ($currencyCode)") },
                     placeholder = { Text(if (fractionDigits == 0) "0" else "0.00") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (fractionDigits == 0) KeyboardType.Number else KeyboardType.Decimal
                     ),
@@ -440,10 +538,10 @@ fun RecurringBillEditorDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     RecurringCadence.entries.forEach { option ->
-                        FilterChip(
+                        VaultFilterChip(
                             selected = cadence == option,
                             onClick = { cadence = option },
-                            label = { Text(option.label, maxLines = 1, softWrap = false) },
+                            label = option.label,
                             modifier = Modifier.testTag("recurring_cadence_${option.wireValue}")
                         )
                     }
@@ -460,10 +558,10 @@ fun RecurringBillEditorDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         categories.forEach { cat ->
-                            FilterChip(
+                            VaultFilterChip(
                                 selected = selectedCategoryId == cat.id,
                                 onClick = { selectedCategoryId = cat.id },
-                                label = { Text(cat.name, maxLines = 1, softWrap = false) }
+                                label = cat.name
                             )
                         }
                     }
@@ -479,10 +577,10 @@ fun RecurringBillEditorDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf("UPI", "Card", "Cash", "Bank Transfer").forEach { method ->
-                        FilterChip(
+                        VaultFilterChip(
                             selected = paymentMethod.equals(method, ignoreCase = true),
                             onClick = { paymentMethod = method },
-                            label = { Text(method, maxLines = 1, softWrap = false) }
+                            label = method
                         )
                     }
                 }
@@ -493,6 +591,8 @@ fun RecurringBillEditorDialog(
                     label = { Text("Note (Optional)") },
                     placeholder = { Text("e.g. Auto-debit on 1st of month") },
                     singleLine = true,
+                    shape = VaultInputShape,
+                    colors = vaultTextFieldColors(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("recurring_note_input")

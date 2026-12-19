@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,6 +29,9 @@ class AuthViewModel(
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
+
+    private var sessionEpoch: Long = 0L
+    private var signOutJob: Job? = null
 
     init {
         initializeSession()
@@ -76,7 +80,8 @@ class AuthViewModel(
                                 sessionState = AuthSessionState.AuthenticatedVerified(
                                     uid = result.user.uid,
                                     email = result.user.email,
-                                    displayName = result.user.displayName
+                                    displayName = result.user.displayName,
+                                    sessionId = ++sessionEpoch
                                 ),
                                 isSigningIn = false,
                                 errorMessage = null,
@@ -133,7 +138,8 @@ class AuthViewModel(
                                 sessionState = AuthSessionState.AuthenticatedVerified(
                                     uid = cached.uid,
                                     email = cached.email,
-                                    displayName = cached.displayName
+                                    displayName = cached.displayName,
+                                    sessionId = ++sessionEpoch
                                 ),
                                 isSigningIn = false,
                                 errorMessage = null,
@@ -157,6 +163,8 @@ class AuthViewModel(
                     infoMessage = null
                 )
             }
+            // Ensure any in-flight sign-out and credential-state clear finishes before launching sign-in
+            signOutJob?.join()
             when (val result = authRepository.signInWithGoogle(activityContext)) {
                 is GoogleAuthResult.Success -> {
                     if (result.user.isEmailVerified) {
@@ -165,7 +173,8 @@ class AuthViewModel(
                                 sessionState = AuthSessionState.AuthenticatedVerified(
                                     uid = result.user.uid,
                                     email = result.user.email,
-                                    displayName = result.user.displayName
+                                    displayName = result.user.displayName,
+                                    sessionId = ++sessionEpoch
                                 ),
                                 isSigningIn = false
                             )
@@ -226,7 +235,7 @@ class AuthViewModel(
     }
 
     fun signOut(noticeMessage: String? = null) {
-        viewModelScope.launch {
+        signOutJob = viewModelScope.launch {
             authRepository.signOut()
             _uiState.update {
                 AuthUiState(

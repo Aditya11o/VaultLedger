@@ -69,7 +69,9 @@ data class FriendsUiState(
     val syncStatus: VaultSyncStatus = VaultSyncStatus(),
     val statusMessage: String? = null,
     val errorMessage: String? = null,
-    val isLoading: Boolean = true
+    val isLoading: Boolean = true,
+    val directoryProfilesByUid: Map<String, PublicUserProfile> = emptyMap(),
+    val hydratingProfileUids: Set<String> = emptySet()
 ) {
     val registeredFriends: List<FriendRecord>
         get() = allFriendRecords.filter { it.isRegistered }
@@ -257,11 +259,12 @@ class FriendsViewModel(
         discoveryDataSource.searchByEmail(rawEmail, excludeUid = uid)
             .onSuccess { matches ->
                 val deduped = matches.distinctBy { it.uid }.filter { it.uid != uid }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { state ->
+                    state.copy(
                         isSearching = false,
                         searchResults = deduped,
-                        searchError = null
+                        searchError = null,
+                        directoryProfilesByUid = state.directoryProfilesByUid + deduped.associateBy { it.uid }
                     )
                 }
             }
@@ -318,11 +321,13 @@ class FriendsViewModel(
             }
             discoveryDataSource.searchByUsername(raw, excludeUid = uid)
                 .onSuccess { match ->
-                    _uiState.update {
-                        it.copy(
+                    val filtered = listOfNotNull(match?.takeIf { p -> p.uid != uid })
+                    _uiState.update { state ->
+                        state.copy(
                             isSearching = false,
-                            searchResults = listOfNotNull(match?.takeIf { p -> p.uid != uid }),
-                            searchError = null
+                            searchResults = filtered,
+                            searchError = null,
+                            directoryProfilesByUid = state.directoryProfilesByUid + filtered.associateBy { it.uid }
                         )
                     }
                 }
@@ -375,11 +380,12 @@ class FriendsViewModel(
         result.fold(
             onSuccess = { list ->
                 val deduped = list.distinctBy { it.uid }.filter { it.uid != uid }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { state ->
+                    state.copy(
                         isSearching = false,
                         searchResults = deduped,
-                        searchError = null
+                        searchError = null,
+                        directoryProfilesByUid = state.directoryProfilesByUid + deduped.associateBy { it.uid }
                     )
                 }
             },
@@ -699,7 +705,7 @@ class FriendsViewModel(
                     _uiState.update {
                         it.copy(
                             isMutating = false,
-                            statusMessage = "Encrypted contact \"$cleanName\" saved."
+                            statusMessage = "Contact \"$cleanName\" saved."
                         )
                     }
                 },
@@ -748,7 +754,7 @@ class FriendsViewModel(
                     _uiState.update {
                         it.copy(
                             isMutating = false,
-                            statusMessage = "Updated encrypted contact \"$cleanName\"."
+                            statusMessage = "Updated contact \"$cleanName\"."
                         )
                     }
                 },
@@ -923,6 +929,51 @@ class FriendsViewModel(
         _uiState.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
+    private val attemptedHydrationUids = mutableSetOf<String>()
+
+    fun hydrateFriendProfile(friendUid: String, forceRefresh: Boolean = false) {
+        val cleanUid = friendUid.trim()
+        if (cleanUid.isBlank() || cleanUid == uid) return
+        val currentState = _uiState.value
+        if (cleanUid in currentState.hydratingProfileUids) return
+        if (!forceRefresh && cleanUid in currentState.directoryProfilesByUid) return
+        attemptedHydrationUids.add(cleanUid)
+        _uiState.update { it.copy(hydratingProfileUids = it.hydratingProfileUids + cleanUid) }
+        viewModelScope.launch {
+            discoveryDataSource.getDirectoryProfileByUid(cleanUid)
+                .onSuccess { profile ->
+                    _uiState.update { state ->
+                        val nextProfiles = if (profile != null) {
+                            state.directoryProfilesByUid + (cleanUid to profile)
+                        } else {
+                            state.directoryProfilesByUid
+                        }
+                        state.copy(
+                            directoryProfilesByUid = nextProfiles,
+                            hydratingProfileUids = state.hydratingProfileUids - cleanUid
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _uiState.update { it.copy(hydratingProfileUids = it.hydratingProfileUids - cleanUid) }
+                }
+        }
+    }
+
+    private fun prefetchFriendProfiles(records: List<FriendRecord>) {
+        records
+            .asSequence()
+            .filter { it.isRegistered }
+            .mapNotNull { it.linkedUid?.trim()?.takeIf { id -> id.isNotBlank() && id != uid } }
+            .distinct()
+            .filter { it !in attemptedHydrationUids && it !in _uiState.value.directoryProfilesByUid }
+            .take(20)
+            .forEach { friendUid ->
+                hydrateFriendProfile(friendUid, forceRefresh = false)
+            }
+    }
+
     private fun observeNetworkConnectivity() {
         viewModelScope.launch {
             var wasOnline = isNetworkOnline
@@ -1002,6 +1053,7 @@ class FriendsViewModel(
                                 isLoading = false
                             )
                         }
+                        prefetchFriendProfiles(records)
                     }
                 }
             }
@@ -1067,6 +1119,11 @@ class FriendsViewModel(
             isNetworkAvailable = isNetworkOnline
         )
         _uiState.update { it.copy(syncStatus = aggregated) }
+    }
+
+    fun stopSyncForSignOut() {
+        syncJob?.cancel()
+        searchJob?.cancel()
     }
 
     override fun onCleared() {

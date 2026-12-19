@@ -56,6 +56,7 @@ enum class RelationshipStatus {
 enum class FriendsHubSection {
     FRIENDS,
     SPLITS,
+    GROUPS,
     REQUESTS,
     CONTACTS,
     LENDING

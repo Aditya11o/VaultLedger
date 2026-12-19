@@ -202,7 +202,7 @@ object StatementExportManager {
             fun drawFooter(targetCanvas: android.graphics.Canvas, pageNum: Int) {
                 targetCanvas.drawLine(MARGIN_X, PDF_PAGE_HEIGHT - 38f, RIGHT_X, PDF_PAGE_HEIGHT - 38f, dividerPaint)
                 targetCanvas.drawText(
-                    "VaultLedger • AES-256 Encrypted Personal Ledger • Generated ${LedgerFormatting.formatShortDate(System.currentTimeMillis())}",
+                    "VaultLedger • Personal Finance Statement • Generated ${LedgerFormatting.formatShortDate(System.currentTimeMillis())}",
                     MARGIN_X,
                     PDF_PAGE_HEIGHT - 22f,
                     footerPaint

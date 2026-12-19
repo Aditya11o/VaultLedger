@@ -83,6 +83,31 @@ interface VaultSyncDataSource {
         receiptItems: List<String>
     ): Result<String>
 
+    suspend fun addExpenseWithMetadata(
+        uid: String,
+        categoryId: String,
+        merchant: String,
+        amountCents: Long,
+        note: String,
+        paymentMethod: String,
+        occurredAtMs: Long,
+        receiptScanned: Boolean,
+        receiptItems: List<String>,
+        accountId: String = "",
+        originalCurrencyCode: String = "",
+        originalAmountCents: Long = 0L
+    ): Result<String> = addExpense(
+        uid = uid,
+        categoryId = categoryId,
+        merchant = merchant,
+        amountCents = amountCents,
+        note = note,
+        paymentMethod = paymentMethod,
+        occurredAtMs = occurredAtMs,
+        receiptScanned = receiptScanned,
+        receiptItems = receiptItems
+    )
+
     suspend fun updateExpense(
         uid: String,
         existing: ExpenseItem,

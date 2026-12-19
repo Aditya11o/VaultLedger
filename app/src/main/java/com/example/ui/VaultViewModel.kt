@@ -5,21 +5,40 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiFinancialCoachReport
+import com.example.ai.FinancialCoachSnapshot
+import com.example.ai.FirebaseVaultAiService
+import com.example.ai.NaturalLanguageEntryDraft
 import com.example.ai.ReceiptScannerService
+import com.example.ai.VaultAiAdvisor
 import com.example.data.BudgetAlert
+import com.example.data.BudgetAlertSeverity
+import com.example.data.CashflowSummary
+import com.example.data.CsvImportPreview
+import com.example.data.CsvStatementImporter
+import com.example.data.CurrencyConverter
 import com.example.data.ExpenseItem
 import com.example.data.ExpensePageCursor
 import com.example.data.ExpenseWindowMerger
+import com.example.data.FinancialAccount
 import com.example.data.FinancialAnalyticsEngine
+import com.example.data.FirestorePersonalFinanceRepository
+import com.example.data.IncomeEntry
+import com.example.data.IncomeSource
 import com.example.data.LedgerFormatting
 import com.example.data.LendingBalanceEngine
 import com.example.data.LendingEntry
 import com.example.data.MonthlyAnalyticsSummary
+import com.example.data.MonthlyTrendPoint
+import com.example.data.NoOpPersonalFinanceDataSource
 import com.example.data.NoOpRecurringBillsDataSource
+import com.example.data.PersonalFinanceDataSource
+import com.example.data.PersonalFinanceEngine
 import com.example.data.RecurringBill
 import com.example.data.RecurringBillsDataSource
 import com.example.data.RecurringBillsRepository
 import com.example.data.RecurringScheduleMath
+import com.example.data.SavingsGoal
 import com.example.data.ScannedReceiptResult
 import com.example.data.SharedLendingLedger
 import com.example.data.SpendingCategory
@@ -36,6 +55,7 @@ import com.example.firebase.SyncFailureKind
 import com.example.firebase.SyncStatusAggregator
 import com.example.firebase.SyncStreamEvent
 import com.example.firebase.VaultSyncStatus
+import com.example.firebase.ensureAuthAndAppCheckReady
 import com.example.friends.FriendRecord
 import com.example.notifications.BackgroundReminderScheduler
 import com.example.notifications.BudgetAlertNotifier
@@ -45,8 +65,14 @@ import com.example.security.LocalPreferencesStore
 import com.example.security.TotpManager
 import com.example.security.VaultCryptoManager
 import com.example.security.VaultKeyStatus
+import com.example.splits.FirestoreGroupSpaceRepository
 import com.example.splits.FriendNetBalanceAggregator
 import com.example.splits.FriendNetBalanceSummary
+import com.example.splits.GroupSettlementStatus
+import com.example.splits.GroupSpace
+import com.example.splits.GroupSpaceDataSource
+import com.example.splits.GroupSpaceExpense
+import com.example.splits.NoOpGroupSpaceDataSource
 import com.example.splits.NoOpSplitExpenseDataSource
 import com.example.splits.SharedExpenseSplit
 import com.example.splits.SplitExpenseDataSource
@@ -54,6 +80,14 @@ import com.example.splits.SplitExpenseRepository
 import com.example.splits.SplitType
 import com.example.splits.UpiPaymentHelper
 import com.example.ui.theme.ThemeMode
+import com.example.version.AppConfigDataSource
+import com.example.version.AppReleaseConfig
+import com.example.version.AppUpdateStatus
+import com.example.version.AppVersionEvaluator
+import com.example.version.FirestoreAppConfigRepository
+import com.example.version.NoOpAppConfigDataSource
+import com.example.widget.VaultWidgetSnapshot
+import com.example.widget.WidgetSnapshotStore
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -66,6 +100,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
 import kotlin.math.roundToInt
 
 enum class VaultTab {
@@ -105,7 +140,7 @@ sealed interface SensitiveAction {
     }
 
     data object RevealRecoveryKey : SensitiveAction {
-        override val label: String = "Reveal 256-bit E2EE recovery key"
+        override val label: String = "Reveal recovery key"
     }
 
     data class DisableTwoFactor(val currentProfile: UserProfile) : SensitiveAction {
@@ -149,6 +184,7 @@ data class VaultUiState(
         categoryBreakdown = emptyList(),
         dailySeries = emptyList()
     ),
+    val sixMonthTrends: List<MonthlyTrendPoint> = emptyList(),
     val dueSettlementReminders: List<SharedLendingLedger> = emptyList(),
     val splitExpenses: List<SharedExpenseSplit> = emptyList(),
     val isMutatingSplit: Boolean = false,
@@ -173,10 +209,50 @@ data class VaultUiState(
     val revealedRecoveryKey: String? = null,
     val exportReportText: String? = null,
     val pendingStatementExportFormat: StatementExportFormat? = null,
+    val accounts: List<FinancialAccount> = emptyList(),
+    val incomes: List<IncomeEntry> = emptyList(),
+    val savingsGoals: List<SavingsGoal> = emptyList(),
+    val cashflowSummary: CashflowSummary = CashflowSummary(),
+    val groupSpaces: List<GroupSpace> = emptyList(),
+    val selectedGroupId: String? = null,
+    val selectedGroupExpenses: List<GroupSpaceExpense> = emptyList(),
+    val isParsingNlEntry: Boolean = false,
+    val nlEntryDraft: NaturalLanguageEntryDraft? = null,
+    val nlEntryError: String? = null,
+    val isLoadingAiCoach: Boolean = false,
+    val aiCoachReport: AiFinancialCoachReport? = null,
+    val aiCoachError: String? = null,
+    val csvImportPreview: CsvImportPreview? = null,
+    val isImportingCsv: Boolean = false,
+    val customFxRates: Map<String, BigDecimal> = emptyMap(),
+    val widgetShowAmounts: Boolean = true,
+    val backupOnboardingChecked: Boolean = false,
+    val hasDismissedBackupOnboarding: Boolean = false,
+    val appReleaseConfig: AppReleaseConfig? = null,
+    val appUpdateStatus: AppUpdateStatus = AppUpdateStatus.UP_TO_DATE,
+    val isCheckingForUpdate: Boolean = false,
+    val versionPrefsChecked: Boolean = false,
+    val lastSeenVersionCode: Int = 0,
+    val dismissedUpdateVersionCode: Int = 0,
+    val showWhatsNewDialog: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val isLoading: Boolean = true
 ) {
+    val shouldShowBackupOnboarding: Boolean
+        get() = backupOnboardingChecked &&
+            !isLoading &&
+            !hasDismissedBackupOnboarding &&
+            !e2eeKeyLocked &&
+            profile != null &&
+            profile.wrappedVaultKey.isNullOrBlank()
+
+    val shouldShowOptionalUpdateDialog: Boolean
+        get() = !isLoading &&
+            appUpdateStatus == AppUpdateStatus.OPTIONAL_UPDATE &&
+            appReleaseConfig != null &&
+            dismissedUpdateVersionCode < appReleaseConfig.latestVersionCode
+
     val activeSplits: List<SharedExpenseSplit>
         get() = splitExpenses.filter { !it.isSettled }
 
@@ -223,7 +299,12 @@ class VaultViewModel(
     private val splitExpenseDataSource: SplitExpenseDataSource = NoOpSplitExpenseDataSource,
     private val resumeFirestoreNetwork: () -> Unit = {},
     private val reminderScheduler: BackgroundReminderScheduler = NoOpBackgroundReminderScheduler,
-    private val recurringBillsDataSource: RecurringBillsDataSource = NoOpRecurringBillsDataSource
+    private val recurringBillsDataSource: RecurringBillsDataSource = NoOpRecurringBillsDataSource,
+    private val personalFinanceDataSource: PersonalFinanceDataSource = NoOpPersonalFinanceDataSource,
+    private val groupSpaceDataSource: GroupSpaceDataSource = NoOpGroupSpaceDataSource,
+    private val aiAdvisor: VaultAiAdvisor = FirebaseVaultAiService(),
+    private val appConfigDataSource: AppConfigDataSource = NoOpAppConfigDataSource,
+    private val onWidgetSnapshotUpdated: (VaultWidgetSnapshot) -> Unit = {}
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -237,12 +318,15 @@ class VaultViewModel(
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
 
     private val selectedLedgerIdFlow = MutableStateFlow<String?>(null)
+    private val selectedGroupIdFlow = MutableStateFlow<String?>(null)
     private val selectedMonthKeyFlow = MutableStateFlow(LedgerFormatting.currentMonthKey())
     private val keyRevisionFlow = MutableStateFlow(0)
     val keyRevisionState: StateFlow<Int> = keyRevisionFlow.asStateFlow()
     private val postedAlertIds = mutableSetOf<String>()
     private val postedReminderIds = mutableSetOf<String>()
     private val postedSplitReminderKeys = mutableSetOf<String>()
+    private val postedRecurringBillKeys = mutableSetOf<String>()
+    private val triggeredProactiveAiKeys = mutableSetOf<String>()
 
     // Single-generation lifecycle jobs to prevent duplicate listeners across retries/reconnects
     private var bootstrapJob: Job? = null
@@ -285,11 +369,17 @@ class VaultViewModel(
         private const val STREAM_LEDGER_ENTRIES = "ledger_entries"
         private const val STREAM_SPLIT_EXPENSES = "split_expenses"
         private const val STREAM_RECURRING_BILLS = "recurring_bills"
+        private const val STREAM_ACCOUNTS = "accounts"
+        private const val STREAM_INCOMES = "incomes"
+        private const val STREAM_SAVINGS_GOALS = "savings_goals"
+        private const val STREAM_GROUP_SPACES = "group_spaces"
+        private const val STREAM_GROUP_EXPENSES = "group_expenses"
     }
 
     init {
         refreshKeyStatus()
         startLocalPreferenceObservers()
+        startAppVersionObserver()
         startNetworkMonitor()
         bootstrap(isManualRetry = false)
     }
@@ -355,6 +445,148 @@ class VaultViewModel(
             prefsStore.defaultUpiIdFlow.collectLatest { upi ->
                 _uiState.update { it.copy(defaultUpiId = upi) }
             }
+        }
+
+        viewModelScope.launch {
+            prefsStore.customFxRatesRawFlow.collectLatest { raw ->
+                _uiState.update { it.copy(customFxRates = CurrencyConverter.parseCustomRates(raw)) }
+            }
+        }
+
+        viewModelScope.launch {
+            prefsStore.widgetShowAmountsFlow.collectLatest { show ->
+                _uiState.update { state ->
+                    val next = state.copy(widgetShowAmounts = show)
+                    publishWidgetSnapshot(next)
+                    next
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            prefsStore.keyBackupOnboardingDismissedUidsFlow.collectLatest { dismissedUids ->
+                _uiState.update { state ->
+                    state.copy(
+                        backupOnboardingChecked = true,
+                        hasDismissedBackupOnboarding = uid in dismissedUids
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            prefsStore.lastSeenVersionCodeFlow.collectLatest { seenCode ->
+                val currentCode = com.example.BuildConfig.VERSION_CODE
+                if (seenCode == 0) {
+                    // Fresh install: quietly record current version so "What's New" only pops on upgrades.
+                    prefsStore.setLastSeenVersionCode(currentCode)
+                    _uiState.update {
+                        it.copy(
+                            versionPrefsChecked = true,
+                            lastSeenVersionCode = currentCode
+                        )
+                    }
+                } else {
+                    _uiState.update { state ->
+                        state.copy(
+                            versionPrefsChecked = true,
+                            lastSeenVersionCode = seenCode,
+                            showWhatsNewDialog = state.showWhatsNewDialog || (seenCode in 1 until currentCode)
+                        )
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            prefsStore.dismissedUpdateVersionCodeFlow.collectLatest { dismissedCode ->
+                _uiState.update { it.copy(dismissedUpdateVersionCode = dismissedCode) }
+            }
+        }
+    }
+
+    private fun startAppVersionObserver() {
+        viewModelScope.launch {
+            appConfigDataSource.observeAndroidConfig().collectLatest { config ->
+                val status = AppVersionEvaluator.evaluate(
+                    currentVersionCode = com.example.BuildConfig.VERSION_CODE,
+                    config = config
+                )
+                _uiState.update {
+                    it.copy(
+                        appReleaseConfig = config,
+                        appUpdateStatus = status
+                    )
+                }
+            }
+        }
+    }
+
+    fun checkForAppUpdate() {
+        if (_uiState.value.isCheckingForUpdate) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingForUpdate = true) }
+            val result = appConfigDataSource.fetchAndroidConfigOnce()
+            result.onSuccess { config ->
+                val status = AppVersionEvaluator.evaluate(
+                    currentVersionCode = com.example.BuildConfig.VERSION_CODE,
+                    config = config
+                )
+                val statusMsg = when (status) {
+                    AppUpdateStatus.UP_TO_DATE -> "You're on the latest version (v${com.example.BuildConfig.VERSION_NAME})."
+                    AppUpdateStatus.OPTIONAL_UPDATE -> "Update v${config?.latestVersionName.orEmpty()} is available."
+                    AppUpdateStatus.FORCE_UPDATE -> "A required update (v${config?.latestVersionName.orEmpty()}) is ready."
+                    AppUpdateStatus.MAINTENANCE -> "Scheduled maintenance is currently active."
+                }
+                _uiState.update {
+                    it.copy(
+                        isCheckingForUpdate = false,
+                        appReleaseConfig = config,
+                        appUpdateStatus = status,
+                        dismissedUpdateVersionCode = if (status == AppUpdateStatus.OPTIONAL_UPDATE) 0 else it.dismissedUpdateVersionCode,
+                        statusMessage = statusMsg
+                    )
+                }
+            }.onFailure {
+                _uiState.update {
+                    it.copy(
+                        isCheckingForUpdate = false,
+                        errorMessage = "Could not check for updates right now. Please try again when online."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissOptionalUpdate() {
+        val targetCode = _uiState.value.appReleaseConfig?.latestVersionCode ?: return
+        _uiState.update { it.copy(dismissedUpdateVersionCode = targetCode) }
+        viewModelScope.launch {
+            prefsStore.setDismissedUpdateVersionCode(targetCode)
+        }
+    }
+
+    fun openWhatsNewDialog() {
+        _uiState.update { it.copy(showWhatsNewDialog = true) }
+    }
+
+    fun dismissWhatsNewDialog() {
+        val currentCode = com.example.BuildConfig.VERSION_CODE
+        _uiState.update {
+            it.copy(
+                showWhatsNewDialog = false,
+                lastSeenVersionCode = maxOf(it.lastSeenVersionCode, currentCode)
+            )
+        }
+        viewModelScope.launch {
+            prefsStore.setLastSeenVersionCode(currentCode)
+        }
+    }
+
+    fun dismissBackupOnboarding() {
+        _uiState.update { it.copy(hasDismissedBackupOnboarding = true) }
+        viewModelScope.launch {
+            prefsStore.markKeyBackupOnboardingDismissed(uid)
         }
     }
 
@@ -1032,6 +1264,159 @@ class VaultViewModel(
                                 )
                             )
                             _uiState.update { it.copy(recurringBills = snap.data) }
+                            processRecurringBillReminders(snap.data)
+                        }
+                    }
+                }
+            }
+
+            // Encrypted Financial Accounts stream
+            launch {
+                personalFinanceDataSource.observeAccountsWithSync(uid, keyRevisionFlow).collect { event ->
+                    when (event) {
+                        SyncStreamEvent.Connecting ->
+                            updateStreamState(STREAM_ACCOUNTS, StreamSyncState.Syncing)
+                        is SyncStreamEvent.Retrying ->
+                            updateStreamState(STREAM_ACCOUNTS, StreamSyncState.Retrying(event.attempt, event.maxAttempts, event.nextDelayMs, event.message))
+                        is SyncStreamEvent.Failed ->
+                            updateStreamState(
+                                STREAM_ACCOUNTS,
+                                StreamSyncState.Error(
+                                    kind = event.kind,
+                                    message = event.message,
+                                    failedOperation = event.failedOperation ?: "LIST users/{uid}/accounts",
+                                    diagnosticCode = event.diagnosticCode
+                                )
+                            )
+                        is SyncStreamEvent.Data -> {
+                            val snap = event.snapshot
+                            updateStreamState(STREAM_ACCOUNTS, StreamSyncState.Synced(snap.isFromCache, snap.hasPendingWrites, snap.syncedAtMs))
+                            _uiState.update { state -> recomputeDerived(state.copy(accounts = snap.data)) }
+                        }
+                    }
+                }
+            }
+
+            // Encrypted Incomes stream
+            launch {
+                personalFinanceDataSource.observeIncomesWithSync(uid, keyRevisionFlow).collect { event ->
+                    when (event) {
+                        SyncStreamEvent.Connecting ->
+                            updateStreamState(STREAM_INCOMES, StreamSyncState.Syncing)
+                        is SyncStreamEvent.Retrying ->
+                            updateStreamState(STREAM_INCOMES, StreamSyncState.Retrying(event.attempt, event.maxAttempts, event.nextDelayMs, event.message))
+                        is SyncStreamEvent.Failed ->
+                            updateStreamState(
+                                STREAM_INCOMES,
+                                StreamSyncState.Error(
+                                    kind = event.kind,
+                                    message = event.message,
+                                    failedOperation = event.failedOperation ?: "LIST users/{uid}/incomes",
+                                    diagnosticCode = event.diagnosticCode
+                                )
+                            )
+                        is SyncStreamEvent.Data -> {
+                            val snap = event.snapshot
+                            updateStreamState(STREAM_INCOMES, StreamSyncState.Synced(snap.isFromCache, snap.hasPendingWrites, snap.syncedAtMs))
+                            _uiState.update { state -> recomputeDerived(state.copy(incomes = snap.data)) }
+                        }
+                    }
+                }
+            }
+
+            // Encrypted Savings Goals stream
+            launch {
+                personalFinanceDataSource.observeSavingsGoalsWithSync(uid, keyRevisionFlow).collect { event ->
+                    when (event) {
+                        SyncStreamEvent.Connecting ->
+                            updateStreamState(STREAM_SAVINGS_GOALS, StreamSyncState.Syncing)
+                        is SyncStreamEvent.Retrying ->
+                            updateStreamState(STREAM_SAVINGS_GOALS, StreamSyncState.Retrying(event.attempt, event.maxAttempts, event.nextDelayMs, event.message))
+                        is SyncStreamEvent.Failed ->
+                            updateStreamState(
+                                STREAM_SAVINGS_GOALS,
+                                StreamSyncState.Error(
+                                    kind = event.kind,
+                                    message = event.message,
+                                    failedOperation = event.failedOperation ?: "LIST users/{uid}/savings_goals",
+                                    diagnosticCode = event.diagnosticCode
+                                )
+                            )
+                        is SyncStreamEvent.Data -> {
+                            val snap = event.snapshot
+                            updateStreamState(STREAM_SAVINGS_GOALS, StreamSyncState.Synced(snap.isFromCache, snap.hasPendingWrites, snap.syncedAtMs))
+                            _uiState.update { state -> recomputeDerived(state.copy(savingsGoals = snap.data)) }
+                        }
+                    }
+                }
+            }
+
+            // Shared Group Spaces stream
+            launch {
+                groupSpaceDataSource.observeGroupSpacesWithSync(uid).collect { event ->
+                    when (event) {
+                        SyncStreamEvent.Connecting ->
+                            updateStreamState(STREAM_GROUP_SPACES, StreamSyncState.Syncing)
+                        is SyncStreamEvent.Retrying ->
+                            updateStreamState(STREAM_GROUP_SPACES, StreamSyncState.Retrying(event.attempt, event.maxAttempts, event.nextDelayMs, event.message))
+                        is SyncStreamEvent.Failed ->
+                            updateStreamState(
+                                STREAM_GROUP_SPACES,
+                                StreamSyncState.Error(
+                                    kind = event.kind,
+                                    message = event.message,
+                                    failedOperation = event.failedOperation ?: "LIST group_spaces",
+                                    diagnosticCode = event.diagnosticCode
+                                )
+                            )
+                        is SyncStreamEvent.Data -> {
+                            val snap = event.snapshot
+                            val groups = snap.data
+                            updateStreamState(STREAM_GROUP_SPACES, StreamSyncState.Synced(snap.isFromCache, snap.hasPendingWrites, snap.syncedAtMs))
+                            _uiState.update { state ->
+                                val nextSelected = state.selectedGroupId?.takeIf { sel -> groups.any { it.id == sel } }
+                                    ?: groups.firstOrNull()?.id
+                                if (selectedGroupIdFlow.value != nextSelected) {
+                                    selectedGroupIdFlow.value = nextSelected
+                                }
+                                state.copy(groupSpaces = groups, selectedGroupId = nextSelected)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Selected Group Space shared expense timeline stream
+            launch {
+                selectedGroupIdFlow.flatMapLatest { groupId ->
+                    if (groupId == null) {
+                        streamStates.remove(STREAM_GROUP_EXPENSES)
+                        publishSyncStatus()
+                        _uiState.update { it.copy(selectedGroupExpenses = emptyList()) }
+                        flowOf<SyncStreamEvent<List<GroupSpaceExpense>>>()
+                    } else {
+                        groupSpaceDataSource.observeGroupExpensesWithSync(groupId, uid)
+                    }
+                }.collect { event ->
+                    when (event) {
+                        SyncStreamEvent.Connecting ->
+                            updateStreamState(STREAM_GROUP_EXPENSES, StreamSyncState.Syncing)
+                        is SyncStreamEvent.Retrying ->
+                            updateStreamState(STREAM_GROUP_EXPENSES, StreamSyncState.Retrying(event.attempt, event.maxAttempts, event.nextDelayMs, event.message))
+                        is SyncStreamEvent.Failed ->
+                            updateStreamState(
+                                STREAM_GROUP_EXPENSES,
+                                StreamSyncState.Error(
+                                    kind = event.kind,
+                                    message = event.message,
+                                    failedOperation = event.failedOperation ?: "LIST group_spaces/{id}/expenses",
+                                    diagnosticCode = event.diagnosticCode
+                                )
+                            )
+                        is SyncStreamEvent.Data -> {
+                            val snap = event.snapshot
+                            updateStreamState(STREAM_GROUP_EXPENSES, StreamSyncState.Synced(snap.isFromCache, snap.hasPendingWrites, snap.syncedAtMs))
+                            _uiState.update { it.copy(selectedGroupExpenses = snap.data) }
                         }
                     }
                 }
@@ -1074,6 +1459,29 @@ class VaultViewModel(
                         message = split.formatDebtorReminderMessage(uid)
                     )
                 }
+            }
+        }
+    }
+
+    private fun processRecurringBillReminders(bills: List<RecurringBill>) {
+        val currency = _uiState.value.profile?.currencyCode ?: "USD"
+        bills.forEach { bill ->
+            if (bill.decryptionError || !bill.active) {
+                notifier.cancelRecurringBillDueReminder(bill.id)
+                return@forEach
+            }
+            if (RecurringScheduleMath.isDueNow(bill)) {
+                val key = "${bill.id}_${bill.nextDueAtMs}"
+                if (postedRecurringBillKeys.add(key)) {
+                    val amountLabel = LedgerFormatting.formatCents(bill.amountCents, currency)
+                    notifier.postRecurringBillDueReminder(
+                        billId = bill.id,
+                        title = "Bill Due: ${bill.title}",
+                        message = "$amountLabel (${bill.cadence.label}) is ready to confirm and log."
+                    )
+                }
+            } else {
+                notifier.cancelRecurringBillDueReminder(bill.id)
             }
         }
     }
@@ -1155,6 +1563,49 @@ class VaultViewModel(
     }
 
     /**
+     * Force-refreshes both the Firebase Auth ID token and App Check attestation token
+     * before restarting Firestore listeners — targeted recovery for "Sync Paused" /
+     * PERMISSION_DENIED / UNAUTHENTICATED states.
+     */
+    fun refreshSessionAndRetrySync() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "Refreshing sign-in session...", errorMessage = null) }
+            val readiness = ensureAuthAndAppCheckReady(
+                expectedUid = uid,
+                forceRefreshIdToken = true,
+                forceRefreshAppCheck = true
+            )
+            when {
+                readiness.authState == SyncAuthState.SIGNED_OUT || readiness.authState == SyncAuthState.UID_MISMATCH -> {
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = null,
+                            errorMessage = "Your sign-in session needs attention. Please sign out and sign in again."
+                        )
+                    }
+                }
+                !readiness.appCheckAvailable -> {
+                    resumeFirestoreNetwork()
+                    bootstrap(isManualRetry = true)
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = null,
+                            errorMessage = "App verification is still unavailable (${readiness.appCheckFailureReason ?: "check network"}). Retrying sync anyway."
+                        )
+                    }
+                }
+                else -> {
+                    resumeFirestoreNetwork()
+                    bootstrap(isManualRetry = true)
+                    _uiState.update {
+                        it.copy(statusMessage = "Session refreshed — reconnecting sync.")
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Loads the next historical page of personal expenses using cursor pagination so records
      * beyond the live head window remain accessible without truncation.
      */
@@ -1218,10 +1669,56 @@ class VaultViewModel(
             }
         }
 
-        return state.copy(
-            budgetAlerts = alerts,
-            monthlyAnalytics = summary
+        val cashflow = PersonalFinanceEngine.computeCashflowSummary(
+            monthKey = currentMonthKey,
+            accounts = state.accounts,
+            incomes = state.incomes,
+            expenses = state.expenses,
+            goals = state.savingsGoals
         )
+
+        val sixMonthTrends = FinancialAnalyticsEngine.computeSixMonthTrends(
+            endMonthKey = monthKey,
+            expenses = state.expenses,
+            incomes = state.incomes,
+            monthCount = 6
+        )
+
+        val nextState = state.copy(
+            budgetAlerts = alerts,
+            monthlyAnalytics = summary,
+            sixMonthTrends = sixMonthTrends,
+            cashflowSummary = cashflow
+        )
+        publishWidgetSnapshot(nextState)
+        maybeTriggerProactiveAiCheck(currentMonthKey, alerts, nextState)
+        return nextState
+    }
+
+    private fun maybeTriggerProactiveAiCheck(
+        currentMonthKey: String,
+        alerts: List<BudgetAlert>,
+        state: VaultUiState
+    ) {
+        if (alerts.isEmpty() || state.isLoadingAiCoach || !isNetworkOnline) return
+        if (state.expenses.none { it.monthKey == currentMonthKey && !it.decryptionError }) return
+        val hasExceeded = alerts.any { it.severity == BudgetAlertSeverity.EXCEEDED }
+        val severityBucket = if (hasExceeded) "EXCEEDED" else "WARNING"
+        val triggerKey = "${currentMonthKey}_$severityBucket"
+        if (!triggeredProactiveAiKeys.add(triggerKey)) return
+        analyzeFinancesWithAi(isAutomatic = true)
+    }
+
+    private fun publishWidgetSnapshot(state: VaultUiState) {
+        val currency = state.profile?.currencyCode ?: "USD"
+        val budget = state.profile?.monthlyBudgetCents ?: 250_000L
+        val snapshot = WidgetSnapshotStore.computeSnapshot(
+            expenses = state.expenses,
+            monthlyBudgetCents = budget,
+            currencyCode = currency,
+            showAmounts = state.widgetShowAmounts
+        )
+        onWidgetSnapshotUpdated(snapshot)
     }
 
     fun selectTab(tab: VaultTab) {
@@ -1494,7 +1991,7 @@ class VaultViewModel(
                                 _uiState.update {
                                     it.copy(
                                         scannedReceiptDraft = null,
-                                        errorMessage = "Expense saved, but split reminder failed: ${splitErr.localizedMessage ?: "Please check Firestore rules."}"
+                                        errorMessage = "Expense saved, but split reminder failed: ${splitErr.localizedMessage ?: "Please try again."}"
                                     )
                                 }
                             }
@@ -1503,7 +2000,7 @@ class VaultViewModel(
                         _uiState.update {
                             it.copy(
                                 scannedReceiptDraft = null,
-                                statusMessage = "Expense encrypted & synced to cloud vault"
+                                statusMessage = "Expense saved"
                             )
                         }
                     }
@@ -1547,7 +2044,7 @@ class VaultViewModel(
                         publishMergedExpenses()
                     }
                     _uiState.update {
-                        it.copy(statusMessage = "Expense updated & re-encrypted to cloud vault")
+                        it.copy(statusMessage = "Expense updated")
                     }
                 }.onFailure { err ->
                     refreshKeyStatus()
@@ -1569,7 +2066,7 @@ class VaultViewModel(
                 recurringBillsDataSource.saveRecurringBill(uid, bill)
                     .onSuccess { saved ->
                         _uiState.update {
-                            it.copy(statusMessage = "Recurring bill \"${saved.title}\" encrypted & saved")
+                            it.copy(statusMessage = "Recurring bill \"${saved.title}\" saved")
                         }
                     }
                     .onFailure { err ->
@@ -1633,7 +2130,7 @@ class VaultViewModel(
         if (_uiState.value.isMutatingRecurringBill || _uiState.value.isSubmittingExpense) return
         if (bill.decryptionError) {
             _uiState.update {
-                it.copy(errorMessage = "Unlock your vault encryption key before logging this recurring bill.")
+                it.copy(errorMessage = "Restore your security key before logging this recurring bill.")
             }
             return
         }
@@ -1660,6 +2157,7 @@ class VaultViewModel(
                         nowMs = now
                     )
                     recurringBillsDataSource.advanceRecurringBillNextDue(uid, bill, nextDue)
+                    notifier.cancelRecurringBillDueReminder(bill.id)
                     _uiState.update {
                         it.copy(
                             statusMessage = "Logged \"${bill.title}\" · Next due ${LedgerFormatting.formatShortDate(nextDue)}"
@@ -2139,7 +2637,7 @@ class VaultViewModel(
                 refreshKeyStatus()
                 _uiState.update {
                     it.copy(
-                        errorMessage = "Local encryption key is locked. Restore your key before creating a new cloud backup."
+                        errorMessage = "Security key is locked. Restore your key before creating a new backup."
                     )
                 }
                 return@launch
@@ -2151,7 +2649,7 @@ class VaultViewModel(
                     e2eeKeyFingerprint = cryptoManager.getKeyFingerprint(uid).ifBlank { current.e2eeKeyFingerprint }
                 )
             ).onSuccess {
-                _uiState.update { it.copy(statusMessage = "Encrypted vault key backed up to cloud") }
+                _uiState.update { it.copy(statusMessage = "Backup saved securely") }
             }.onFailure { err ->
                 _uiState.update { it.copy(errorMessage = err.localizedMessage) }
             }
@@ -2164,7 +2662,7 @@ class VaultViewModel(
         val salt = current.vaultKeySalt
         if (wrapped.isNullOrBlank() || salt.isNullOrBlank()) {
             _uiState.update {
-                it.copy(errorMessage = "No cloud-wrapped key backup found. Use a 64-character hex recovery key instead.")
+                it.copy(errorMessage = "No passphrase backup found. Use your recovery key instead.")
             }
             return
         }
@@ -2177,10 +2675,10 @@ class VaultViewModel(
             }
             refreshKeyStatus()
             _uiState.update {
-                it.copy(statusMessage = "E2EE key restored! Encrypted expenses refreshed.")
+                it.copy(statusMessage = "Security key restored! Your records are unlocked.")
             }
         } else {
-            _uiState.update { it.copy(errorMessage = "Incorrect vault passphrase. Decryption failed.") }
+            _uiState.update { it.copy(errorMessage = "Incorrect passphrase. Please try again.") }
         }
     }
 
@@ -2194,11 +2692,11 @@ class VaultViewModel(
             }
             refreshKeyStatus()
             _uiState.update {
-                it.copy(statusMessage = "256-bit recovery key imported! Encrypted expenses refreshed.")
+                it.copy(statusMessage = "Recovery key imported! Your records are unlocked.")
             }
         } else {
             _uiState.update {
-                it.copy(errorMessage = "Recovery key must be a valid 64-character hexadecimal string.")
+                it.copy(errorMessage = "Please enter a valid recovery key.")
             }
         }
     }
@@ -2304,7 +2802,7 @@ class VaultViewModel(
                     refreshKeyStatus()
                     _uiState.update {
                         it.copy(
-                            errorMessage = "Local encryption key is locked and cannot be exported until restored."
+                            errorMessage = "Security key is locked. Restore access to view your recovery key."
                         )
                     }
                 } else {
@@ -2332,6 +2830,566 @@ class VaultViewModel(
                 _uiState.update { it.copy(pendingSignOutConfirmed = true) }
             }
         }
+    }
+
+    fun saveAccount(account: FinancialAccount) {
+        viewModelScope.launch {
+            personalFinanceDataSource.saveAccount(uid, account)
+                .onSuccess { saved ->
+                    _uiState.update { it.copy(statusMessage = "Account \"${saved.name}\" saved") }
+                }
+                .onFailure { err ->
+                    refreshKeyStatus()
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to save account.") }
+                }
+        }
+    }
+
+    fun deleteAccount(account: FinancialAccount) {
+        viewModelScope.launch {
+            personalFinanceDataSource.deleteAccount(uid, account.id)
+                .onSuccess {
+                    _uiState.update { it.copy(statusMessage = "Deleted account \"${account.name}\"") }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to delete account.") }
+                }
+        }
+    }
+
+    fun saveIncome(income: IncomeEntry) {
+        viewModelScope.launch {
+            personalFinanceDataSource.saveIncome(uid, income)
+                .onSuccess { saved ->
+                    _uiState.update { it.copy(statusMessage = "Income \"${saved.title}\" logged") }
+                }
+                .onFailure { err ->
+                    refreshKeyStatus()
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to save income.") }
+                }
+        }
+    }
+
+    fun deleteIncome(income: IncomeEntry) {
+        viewModelScope.launch {
+            personalFinanceDataSource.deleteIncome(uid, income.id)
+                .onSuccess {
+                    _uiState.update { it.copy(statusMessage = "Deleted income \"${income.title}\"") }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to delete income.") }
+                }
+        }
+    }
+
+    fun saveSavingsGoal(goal: SavingsGoal) {
+        viewModelScope.launch {
+            personalFinanceDataSource.saveSavingsGoal(uid, goal)
+                .onSuccess { saved ->
+                    _uiState.update { it.copy(statusMessage = "Savings goal \"${saved.name}\" saved") }
+                }
+                .onFailure { err ->
+                    refreshKeyStatus()
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to save savings goal.") }
+                }
+        }
+    }
+
+    fun contributeToSavingsGoal(goal: SavingsGoal, deltaCents: Long) {
+        viewModelScope.launch {
+            personalFinanceDataSource.contributeToSavingsGoal(uid, goal, deltaCents)
+                .onSuccess { updated ->
+                    val currency = _uiState.value.profile?.currencyCode ?: "USD"
+                    _uiState.update {
+                        it.copy(
+                            statusMessage = "Added ${LedgerFormatting.formatCents(deltaCents, currency)} to \"${updated.name}\""
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to update goal.") }
+                }
+        }
+    }
+
+    fun deleteSavingsGoal(goal: SavingsGoal) {
+        viewModelScope.launch {
+            personalFinanceDataSource.deleteSavingsGoal(uid, goal.id)
+                .onSuccess {
+                    _uiState.update { it.copy(statusMessage = "Deleted goal \"${goal.name}\"") }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to delete goal.") }
+                }
+        }
+    }
+
+    fun selectGroupSpace(groupId: String?) {
+        selectedGroupIdFlow.value = groupId
+        _uiState.update { it.copy(selectedGroupId = groupId) }
+    }
+
+    fun createGroupSpace(
+        name: String,
+        description: String,
+        members: Map<String, String>,
+        memberUpiIds: Map<String, String> = emptyMap()
+    ) {
+        val currency = _uiState.value.profile?.currencyCode ?: "INR"
+        val myUpi = _uiState.value.defaultUpiId
+        viewModelScope.launch {
+            groupSpaceDataSource.createGroupSpace(
+                creatorUid = uid,
+                creatorName = displayName,
+                creatorUpiId = myUpi,
+                name = name,
+                description = description,
+                currencyCode = currency,
+                members = members,
+                memberUpiIds = memberUpiIds
+            ).onSuccess { created ->
+                selectedGroupIdFlow.value = created.id
+                _uiState.update {
+                    it.copy(
+                        selectedGroupId = created.id,
+                        statusMessage = "Group space \"${created.name}\" created"
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to create group space.") }
+            }
+        }
+    }
+
+    fun addGroupExpense(
+        group: GroupSpace,
+        paidByUid: String,
+        paidByName: String,
+        title: String,
+        amountCents: Long,
+        shareByUid: Map<String, Long>,
+        isSettlement: Boolean,
+        note: String,
+        settlementStatus: String? = null
+    ) {
+        val resolvedStatus = when {
+            !isSettlement -> GroupSettlementStatus.CONFIRMED
+            settlementStatus != null -> settlementStatus
+            uid in shareByUid.keys && uid != paidByUid -> GroupSettlementStatus.CONFIRMED
+            else -> GroupSettlementStatus.PENDING_CONFIRMATION
+        }
+        viewModelScope.launch {
+            groupSpaceDataSource.addGroupExpense(
+                group = group,
+                paidByUid = paidByUid,
+                paidByName = paidByName,
+                title = title,
+                amountCents = amountCents,
+                shareByUid = shareByUid,
+                isSettlement = isSettlement,
+                note = note,
+                createdByUid = uid,
+                settlementStatus = resolvedStatus
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        statusMessage = when {
+                            isSettlement && resolvedStatus == GroupSettlementStatus.PENDING_CONFIRMATION ->
+                                "Payment marked pending confirmation in \"${group.name}\""
+                            isSettlement ->
+                                "Group settlement confirmed in \"${group.name}\""
+                            else ->
+                                "Shared expense \"$title\" added to \"${group.name}\""
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to record group expense.") }
+            }
+        }
+    }
+
+    fun updateGroupMetadata(
+        groupId: String,
+        name: String,
+        description: String,
+        archived: Boolean
+    ) {
+        viewModelScope.launch {
+            groupSpaceDataSource.updateGroupMetadata(
+                groupId = groupId,
+                name = name,
+                description = description,
+                archived = archived
+            ).onSuccess {
+                val msg = if (archived) "Group \"$name\" archived" else "Updated group \"$name\""
+                _uiState.update { it.copy(statusMessage = msg) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to update group details.") }
+            }
+        }
+    }
+
+    fun updateGroupMembers(
+        groupId: String,
+        memberUids: List<String>,
+        memberNames: Map<String, String>,
+        memberUpiIds: Map<String, String>
+    ) {
+        viewModelScope.launch {
+            groupSpaceDataSource.updateGroupMembers(
+                groupId = groupId,
+                memberUids = memberUids,
+                memberNames = memberNames,
+                memberUpiIds = memberUpiIds
+            ).onSuccess {
+                _uiState.update { it.copy(statusMessage = "Group members updated") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to update group members.") }
+            }
+        }
+    }
+
+    fun leaveGroupSpace(group: GroupSpace) {
+        viewModelScope.launch {
+            groupSpaceDataSource.leaveGroupSpace(
+                groupId = group.id,
+                memberUid = uid
+            ).onSuccess {
+                if (selectedGroupIdFlow.value == group.id) {
+                    selectedGroupIdFlow.value = null
+                }
+                _uiState.update {
+                    it.copy(
+                        selectedGroupId = if (it.selectedGroupId == group.id) null else it.selectedGroupId,
+                        statusMessage = "Left \"${group.name}\""
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to leave group.") }
+            }
+        }
+    }
+
+    fun decideGroupSettlement(
+        group: GroupSpace,
+        expense: GroupSpaceExpense,
+        accept: Boolean
+    ) {
+        viewModelScope.launch {
+            groupSpaceDataSource.decideGroupSettlement(
+                groupId = group.id,
+                expenseId = expense.id,
+                confirmerUid = uid,
+                accept = accept
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(
+                        statusMessage = if (accept) {
+                            "Settlement confirmed in \"${group.name}\""
+                        } else {
+                            "Settlement declined in \"${group.name}\""
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to update settlement.") }
+            }
+        }
+    }
+
+    fun reverseGroupExpense(
+        group: GroupSpace,
+        expense: GroupSpaceExpense,
+        note: String = ""
+    ) {
+        viewModelScope.launch {
+            groupSpaceDataSource.reverseGroupExpense(
+                group = group,
+                originalExpense = expense,
+                reversedByUid = uid,
+                reversedByName = displayName,
+                note = note
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(statusMessage = "Reversed \"${expense.title}\" in \"${group.name}\"")
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to reverse entry.") }
+            }
+        }
+    }
+
+    fun parseNaturalLanguageEntry(rawText: String) {
+        val state = _uiState.value
+        if (state.isParsingNlEntry) return
+        val currency = state.profile?.currencyCode ?: "USD"
+        viewModelScope.launch {
+            _uiState.update { it.copy(isParsingNlEntry = true, nlEntryError = null) }
+            aiAdvisor.parseNaturalLanguageEntry(
+                userText = rawText,
+                homeCurrencyCode = currency,
+                categoryNames = state.categories.map { it.name },
+                accountNames = state.accounts.filter { !it.archived }.map { it.name }
+            ).onSuccess { draft ->
+                _uiState.update { it.copy(isParsingNlEntry = false, nlEntryDraft = draft, nlEntryError = null) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isParsingNlEntry = false,
+                        nlEntryError = err.localizedMessage ?: "Unable to parse entry with AI."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissNaturalLanguageDraft() {
+        _uiState.update { it.copy(nlEntryDraft = null, nlEntryError = null) }
+    }
+
+    fun confirmNaturalLanguageDraft(draft: NaturalLanguageEntryDraft) {
+        val state = _uiState.value
+        val homeCurrency = state.profile?.currencyCode ?: "USD"
+        val origCurrency = draft.currencyCode.ifBlank { homeCurrency }.uppercase()
+        val origDigits = LedgerFormatting.fractionDigitsFor(origCurrency)
+        val origMinor = BigDecimal.valueOf(draft.amountDecimal)
+            .movePointRight(origDigits)
+            .setScale(0, java.math.RoundingMode.HALF_UP)
+            .toLong()
+            .coerceAtLeast(1L)
+        val convertedMinor = CurrencyConverter.convertMinorUnits(
+            amountMinorUnits = origMinor,
+            fromCurrency = origCurrency,
+            toCurrency = homeCurrency,
+            customOverrides = state.customFxRates
+        )
+        val matchedAccountId = state.accounts
+            .firstOrNull { !it.archived && it.name.equals(draft.suggestedAccountName, ignoreCase = true) }
+            ?.id.orEmpty()
+
+        _uiState.update { it.copy(nlEntryDraft = null, nlEntryError = null) }
+
+        if (draft.entryKind.equals("INCOME", ignoreCase = true)) {
+            saveIncome(
+                IncomeEntry(
+                    title = draft.titleOrMerchant,
+                    source = IncomeSource.fromWire(draft.suggestedIncomeSource),
+                    amountCents = convertedMinor,
+                    accountId = matchedAccountId,
+                    note = draft.note,
+                    occurredAtMs = System.currentTimeMillis(),
+                    originalCurrencyCode = if (origCurrency != homeCurrency) origCurrency else "",
+                    originalAmountCents = if (origCurrency != homeCurrency) origMinor else 0L
+                )
+            )
+        } else {
+            val matchedCategoryId = state.categories
+                .firstOrNull { it.name.equals(draft.suggestedCategoryName, ignoreCase = true) }
+                ?.id ?: state.categories.firstOrNull()?.id ?: com.example.data.DefaultCategories.UNCATEGORIZED_ID
+            viewModelScope.launch {
+                repository.addExpenseWithMetadata(
+                    uid = uid,
+                    categoryId = matchedCategoryId,
+                    merchant = draft.titleOrMerchant,
+                    amountCents = convertedMinor,
+                    note = draft.note,
+                    paymentMethod = draft.suggestedAccountName.ifBlank { "Card" },
+                    occurredAtMs = System.currentTimeMillis(),
+                    receiptScanned = false,
+                    receiptItems = emptyList(),
+                    accountId = matchedAccountId,
+                    originalCurrencyCode = if (origCurrency != homeCurrency) origCurrency else "",
+                    originalAmountCents = if (origCurrency != homeCurrency) origMinor else 0L
+                ).onSuccess {
+                    _uiState.update { it.copy(statusMessage = "Smart entry saved to ledger") }
+                }.onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to save AI entry.") }
+                }
+            }
+        }
+    }
+
+    fun analyzeFinancesWithAi(isAutomatic: Boolean = false) {
+        val state = _uiState.value
+        if (state.isLoadingAiCoach) return
+        val currency = state.profile?.currencyCode ?: "USD"
+        val summary = state.monthlyAnalytics
+        val cashflow = state.cashflowSummary
+        val snapshot = FinancialCoachSnapshot(
+            monthLabel = LedgerFormatting.formatMonthLabel(summary.monthKey),
+            currencyCode = currency,
+            totalIncomeFormatted = LedgerFormatting.formatCents(cashflow.monthlyIncomeCents, currency),
+            totalExpenseFormatted = LedgerFormatting.formatCents(summary.totalSpentCents, currency),
+            netCashflowFormatted = LedgerFormatting.formatSignedCents(cashflow.netCashflowCents, currency),
+            savingsRatePct = cashflow.savingsRatePct,
+            monthlyBudgetFormatted = LedgerFormatting.formatCents(state.profile?.monthlyBudgetCents ?: 0L, currency),
+            topCategorySummaries = summary.categoryBreakdown
+                .filter { it.spentCents > 0L }
+                .take(6)
+                .map { cat ->
+                    "${cat.category.name}: ${LedgerFormatting.formatCents(cat.spentCents, currency)} " +
+                        "(${(cat.shareFraction * 100f).roundToInt()}% of spend, budget ${LedgerFormatting.formatCents(cat.category.monthlyBudgetCents, currency)})"
+                },
+            activeGoalsCount = state.savingsGoals.size,
+            upcomingBillsCount = state.recurringBills.count { it.active }
+        )
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingAiCoach = true, aiCoachError = null) }
+            aiAdvisor.generateFinancialInsights(snapshot)
+                .onSuccess { report ->
+                    _uiState.update { it.copy(isLoadingAiCoach = false, aiCoachReport = report, aiCoachError = null) }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isLoadingAiCoach = false,
+                            aiCoachError = if (isAutomatic) null
+                            else err.localizedMessage ?: "Unable to fetch AI financial insights right now."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun loadCsvPreview(rawCsv: String) {
+        val currency = _uiState.value.profile?.currencyCode ?: "INR"
+        val preview = CsvStatementImporter.parseCsv(rawCsv = rawCsv, currencyCode = currency)
+        _uiState.update { it.copy(csvImportPreview = preview) }
+    }
+
+    fun dismissCsvPreview() {
+        _uiState.update { it.copy(csvImportPreview = null) }
+    }
+
+    fun confirmCsvImport(defaultCategoryId: String, defaultAccountId: String) {
+        val preview = _uiState.value.csvImportPreview ?: return
+        if (_uiState.value.isImportingCsv || preview.transactions.isEmpty()) return
+        val fallbackCat = defaultCategoryId.ifBlank {
+            _uiState.value.categories.firstOrNull()?.id ?: com.example.data.DefaultCategories.UNCATEGORIZED_ID
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isImportingCsv = true, errorMessage = null) }
+            var importedExpenses = 0
+            var importedIncomes = 0
+            try {
+                preview.transactions.forEach { tx ->
+                    if (tx.isIncome) {
+                        val res = personalFinanceDataSource.saveIncome(
+                            uid = uid,
+                            income = IncomeEntry(
+                                title = tx.titleOrMerchant,
+                                source = IncomeSource.OTHER,
+                                amountCents = tx.amountCents,
+                                accountId = defaultAccountId,
+                                note = tx.note.ifBlank { "Imported from CSV" },
+                                occurredAtMs = tx.occurredAtMs
+                            )
+                        )
+                        if (res.isSuccess) importedIncomes++
+                    } else {
+                        val matchedCat = _uiState.value.categories
+                            .firstOrNull { it.name.equals(tx.categoryHint, ignoreCase = true) }
+                            ?.id ?: fallbackCat
+                        val res = repository.addExpenseWithMetadata(
+                            uid = uid,
+                            categoryId = matchedCat,
+                            merchant = tx.titleOrMerchant,
+                            amountCents = tx.amountCents,
+                            note = tx.note.ifBlank { "Imported from CSV" },
+                            paymentMethod = "Bank Import",
+                            occurredAtMs = tx.occurredAtMs,
+                            receiptScanned = false,
+                            receiptItems = emptyList(),
+                            accountId = defaultAccountId
+                        )
+                        if (res.isSuccess) importedExpenses++
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        csvImportPreview = null,
+                        statusMessage = "Imported $importedExpenses expenses & $importedIncomes credits"
+                    )
+                }
+            } finally {
+                _uiState.update { it.copy(isImportingCsv = false) }
+            }
+        }
+    }
+
+    fun saveCustomFxRate(currencyCode: String, unitsPerUsd: BigDecimal) {
+        if (unitsPerUsd <= BigDecimal.ZERO) return
+        val updated = LinkedHashMap(_uiState.value.customFxRates)
+        updated[currencyCode.uppercase()] = unitsPerUsd
+        val serialized = CurrencyConverter.serializeCustomRates(updated)
+        viewModelScope.launch {
+            prefsStore.setCustomFxRatesRaw(serialized)
+            _uiState.update {
+                it.copy(
+                    customFxRates = updated,
+                    statusMessage = "Saved custom FX rate: 1 USD = ${unitsPerUsd.stripTrailingZeros().toPlainString()} ${currencyCode.uppercase()}"
+                )
+            }
+        }
+    }
+
+    fun setWidgetShowAmounts(show: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setWidgetShowAmounts(show)
+            _uiState.update {
+                it.copy(
+                    widgetShowAmounts = show,
+                    statusMessage = if (show) "Home widget amounts visible" else "Home widget balances hidden for privacy"
+                )
+            }
+        }
+    }
+
+    fun logChatPaymentToLedger(
+        amountCents: Long,
+        description: String,
+        isIncoming: Boolean,
+        friendName: String
+    ) {
+        if (amountCents <= 0L) return
+        val cleanDesc = description.trim().ifBlank { "Payment with $friendName" }
+        if (isIncoming) {
+            saveIncome(
+                IncomeEntry(
+                    title = "Received from $friendName",
+                    source = IncomeSource.REFUND,
+                    amountCents = amountCents,
+                    note = cleanDesc,
+                    occurredAtMs = System.currentTimeMillis()
+                )
+            )
+        } else {
+            val catId = _uiState.value.categories.firstOrNull()?.id ?: com.example.data.DefaultCategories.UNCATEGORIZED_ID
+            viewModelScope.launch {
+                repository.addExpenseWithMetadata(
+                    uid = uid,
+                    categoryId = catId,
+                    merchant = "Paid $friendName",
+                    amountCents = amountCents,
+                    note = cleanDesc,
+                    paymentMethod = "UPI Chat Transfer",
+                    occurredAtMs = System.currentTimeMillis(),
+                    receiptScanned = false,
+                    receiptItems = emptyList()
+                ).onSuccess {
+                    _uiState.update { it.copy(statusMessage = "Logged chat settlement to your personal ledger") }
+                }.onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Unable to log chat payment.") }
+                }
+            }
+        }
+    }
+
+    fun consumeSignOutAndStopSync() {
+        bootstrapJob?.cancel()
+        syncJob?.cancel()
+        _uiState.update { it.copy(pendingSignOutConfirmed = false) }
     }
 
     override fun onCleared() {
@@ -2397,6 +3455,10 @@ class VaultViewModel(
             val network = AndroidNetworkSyncMonitor(appCtx)
             val splitRepo = SplitExpenseRepository(appCtx)
             val recurringRepo = RecurringBillsRepository(appCtx, crypto)
+            val personalFinanceRepo = FirestorePersonalFinanceRepository(appCtx, crypto)
+            val groupSpaceRepo = FirestoreGroupSpaceRepository(appCtx)
+            val aiService = FirebaseVaultAiService()
+            val appConfigRepo = FirestoreAppConfigRepository(FirestoreProvider.getInstance(appCtx))
             val scheduler = WorkManagerSplitReminderScheduler(appCtx)
             return VaultViewModel(
                 uid = uid,
@@ -2414,7 +3476,14 @@ class VaultViewModel(
                     runCatching { FirestoreProvider.getInstance(appCtx).enableNetwork() }
                 },
                 reminderScheduler = scheduler,
-                recurringBillsDataSource = recurringRepo
+                recurringBillsDataSource = recurringRepo,
+                personalFinanceDataSource = personalFinanceRepo,
+                groupSpaceDataSource = groupSpaceRepo,
+                aiAdvisor = aiService,
+                appConfigDataSource = appConfigRepo,
+                onWidgetSnapshotUpdated = { snapshot ->
+                    WidgetSnapshotStore.saveAndRefresh(appCtx, snapshot)
+                }
             ) as T
         }
     }

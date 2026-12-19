@@ -16,12 +16,32 @@ import com.example.R
 import com.example.data.BudgetAlert
 import com.example.data.BudgetAlertSeverity
 
-class BudgetAlertNotifier(private val context: Context) {
+interface ChatNotificationSink {
+    fun postChatNotification(
+        conversationId: String,
+        friendUid: String,
+        title: String,
+        message: String
+    )
+}
+
+object NoOpChatNotificationSink : ChatNotificationSink {
+    override fun postChatNotification(
+        conversationId: String,
+        friendUid: String,
+        title: String,
+        message: String
+    ) = Unit
+}
+
+class BudgetAlertNotifier(private val context: Context) : ChatNotificationSink {
 
     companion object {
         private const val BUDGET_CHANNEL_ID = "vaultledger_budget_alerts"
         private const val SETTLEMENT_CHANNEL_ID = "vaultledger_settlement_reminders"
+        private const val CHAT_CHANNEL_ID = "vaultledger_friend_chat"
         const val EXTRA_OPEN_SPLITS_TAB = "vaultledger_open_splits_tab"
+        const val EXTRA_OPEN_CHAT_FRIEND_UID = "vaultledger_open_chat_friend_uid"
     }
 
     init {
@@ -45,8 +65,16 @@ class BudgetAlertNotifier(private val context: Context) {
             ).apply {
                 description = "Automatic periodic and live reminders for unpaid split bills and lending balances."
             }
+            val chatChannel = NotificationChannel(
+                CHAT_CHANNEL_ID,
+                "Friend Messages & Payment Requests",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Encrypted messages, payment requests, and settlement confirmations from friends."
+            }
             manager.createNotificationChannel(budgetChannel)
             manager.createNotificationChannel(settlementChannel)
+            manager.createNotificationChannel(chatChannel)
         }
     }
 
@@ -134,6 +162,75 @@ class BudgetAlertNotifier(private val context: Context) {
     fun cancelSplitDueReminder(splitId: String) {
         runCatching {
             NotificationManagerCompat.from(context).cancel(("split_due_$splitId").hashCode())
+        }
+    }
+
+    fun postRecurringBillDueReminder(billId: String, title: String, message: String) {
+        if (!hasNotificationPermission()) return
+        val notificationId = ("recurring_due_$billId").hashCode()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            notificationId,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, SETTLEMENT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_vaultledger)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentIntent(pendingIntent)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        }
+    }
+
+    fun cancelRecurringBillDueReminder(billId: String) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(("recurring_due_$billId").hashCode())
+        }
+    }
+
+    private fun createOpenChatPendingIntent(friendUid: String, requestCode: Int): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_CHAT_FRIEND_UID, friendUid)
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    override fun postChatNotification(
+        conversationId: String,
+        friendUid: String,
+        title: String,
+        message: String
+    ) {
+        if (!hasNotificationPermission()) return
+        val notificationId = ("chat_$conversationId").hashCode()
+        val notification = NotificationCompat.Builder(context, CHAT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_vaultledger)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentIntent(createOpenChatPendingIntent(friendUid, notificationId))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
         }
     }
 }

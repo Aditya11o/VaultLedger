@@ -308,7 +308,7 @@ class ContactRepository(
     ): Result<SmsInviteDraft> = runContactOperation("account_link_tokens") {
         require(contact.isManualContact) { "SMS invitations are only for non-registered contacts." }
         require(!contact.decryptionError && PhoneNumberNormalizer.isValidE164(contact.phoneE164)) {
-            "Unlock your E2EE vault key to access this contact's mobile number before inviting."
+            "Restore your security key to access this contact's mobile number before inviting."
         }
 
         val token = SmsInvitationHelper.generateOpaqueToken()

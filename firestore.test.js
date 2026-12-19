@@ -7,7 +7,7 @@ const {
   assertFails,
 } = require("@firebase/rules-unit-testing");
 
-const DATABASE_ID = "(default)";
+const DATABASE_ID = "ai-studio-android-pennywis-7224c73a-f6f7-4647-8b1a-cc3ae27e3d36";
 const PROJECT_ID = "demo-no-project";
 const ALICE_UID = "alice_uid_001";
 const BOB_UID = "bob_uid_002";
@@ -1521,3 +1521,237 @@ test("12. Reserved system usernames are rejected in both /usernames and /user_di
   });
   await assertSucceeds(validBatch.commit());
 });
+
+test("E2EE Chat: owner-only identity backup and single-doc public key profile (no listing)", async () => {
+  const aliceDb = authedDb(ALICE_UID, "alice@vaultledger.test");
+  const bobDb = authedDb(BOB_UID, "bob@vaultledger.test");
+  const now = Date.now();
+
+  const identityBackup = {
+    keyId: "a1b2c3d4e5f60708",
+    publicKeyB64: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtestPublicKeyBase64Value0123456789==",
+    encryptedPrivateKey: "v1:MTIzNDU2Nzg5MDEy:ZW5jcnlwdGVkUHJpdmF0ZUtleUJ5dGVz",
+    encryptionVersion: 1,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("chat_keys").doc("identity").set(identityBackup)
+  );
+  // Cross-user cannot read or write owner's encrypted ECDH private key backup
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("chat_keys").doc("identity").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("chat_keys").doc("identity").set(identityBackup)
+  );
+
+  // Public key profile: owner writes, verified peer can single-doc get, listing denied
+  const pubDoc = {
+    uid: ALICE_UID,
+    publicKeyB64: identityBackup.publicKeyB64,
+    keyId: identityBackup.keyId,
+    showOnlineStatus: true,
+    showLastSeen: true,
+    isOnline: true,
+    lastActiveAtMs: now,
+    updatedAtMs: now,
+  };
+  await assertSucceeds(aliceDb.collection("user_chat_keys").doc(ALICE_UID).set(pubDoc));
+  await assertSucceeds(bobDb.collection("user_chat_keys").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("user_chat_keys").get());
+  await assertFails(bobDb.collection("user_chat_keys").doc(ALICE_UID).update({ isOnline: false }));
+});
+
+test("E2EE Chat: only reciprocally connected friends can create deterministic conversation; non-participants strictly isolated", async () => {
+  const aliceDb = authedDb(ALICE_UID, "alice@vaultledger.test");
+  const bobDb = authedDb(BOB_UID, "bob@vaultledger.test");
+  const charlieDb = authedDb(CHARLIE_UID, "charlie@vaultledger.test");
+  const now = Date.now();
+  const convId = `conv_${ALICE_UID}_${BOB_UID}`;
+  const sampleWrapped = "ecdh1:MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEephem:MTIzNDU2Nzg5MDEy:Y2lwaGVydGV4dA==";
+
+  const baseConv = {
+    conversationId: convId,
+    participantUids: [ALICE_UID, BOB_UID],
+    keyVersion: 1,
+    wrappedKeys: {
+      [ALICE_UID]: sampleWrapped,
+      [BOB_UID]: sampleWrapped,
+    },
+    keyHistory: {},
+    pinnedMessageId: "",
+    lastMessageId: "",
+    lastMessageSenderUid: "",
+    lastMessageType: "TEXT",
+    lastMessageAtMs: 0,
+    lastMessageEncryptedPreview: "",
+    lastMessagePreviewKeyVersion: 1,
+    createdByUid: ALICE_UID,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+
+  // Without reciprocal registered friendship -> DENIED
+  await assertFails(aliceDb.collection("conversations").doc(convId).set(baseConv));
+
+  // Seed reciprocal registered friendship between Alice and Bob
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("users").doc(ALICE_UID).collection("friends").doc(`reg_${BOB_UID}`).set({
+      contactType: "REGISTERED",
+      linkedUid: BOB_UID,
+      displayName: "Bob",
+      inviteStatus: "LINKED",
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+    await adminDb.collection("users").doc(BOB_UID).collection("friends").doc(`reg_${ALICE_UID}`).set({
+      contactType: "REGISTERED",
+      linkedUid: ALICE_UID,
+      displayName: "Alice",
+      inviteStatus: "LINKED",
+      createdAtMs: now,
+      updatedAtMs: now,
+    });
+  });
+
+  // Wrong non-deterministic conversation ID -> DENIED
+  await assertFails(
+    aliceDb.collection("conversations").doc("conv_random_dup").set({
+      ...baseConv,
+      conversationId: "conv_random_dup",
+    })
+  );
+
+  // Connected friends with deterministic ID -> SUCCEEDS
+  await assertSucceeds(aliceDb.collection("conversations").doc(convId).set(baseConv));
+  await assertSucceeds(bobDb.collection("conversations").doc(convId).get());
+
+  // Non-participant Charlie cannot read, list, update, or write messages/participants
+  await assertFails(charlieDb.collection("conversations").doc(convId).get());
+  await assertFails(charlieDb.collection("conversations").doc(convId).update({ updatedAtMs: now + 10 }));
+  await assertFails(charlieDb.collection("conversations").doc(convId).collection("messages").get());
+
+  // Participant state: self-only write
+  const aliceParticipant = {
+    uid: ALICE_UID,
+    lastReadAtMs: now,
+    lastDeliveredAtMs: now,
+    isTyping: true,
+    typingUpdatedAtMs: now,
+    muted: false,
+    updatedAtMs: now,
+  };
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("participants").doc(ALICE_UID).set(aliceParticipant)
+  );
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).collection("participants").doc(BOB_UID).set({
+      ...aliceParticipant,
+      uid: BOB_UID,
+    })
+  );
+
+  // Plaintext message rejected; valid v1 ciphertext succeeds
+  const msgId = "msg_001";
+  const validMsg = {
+    messageId: msgId,
+    conversationId: convId,
+    participantUids: [ALICE_UID, BOB_UID],
+    senderUid: ALICE_UID,
+    messageType: "TEXT",
+    keyVersion: 1,
+    encryptedPayload: "v1:MTIzNDU2Nzg5MDEy:ZW5jcnlwdGVkTWVzc2FnZQ==",
+    referenceId: "",
+    createdAtMs: now,
+    updatedAtMs: now,
+    isEdited: false,
+    editedAtMs: 0,
+    isDeleted: false,
+    deletedAtMs: 0,
+    isPinned: false,
+    pinnedByUid: "",
+    requestDeclined: false,
+    declinedAtMs: 0,
+    deliveredAtMs: 0,
+    readAtMs: 0,
+  };
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("msg_plain").set({
+      ...validMsg,
+      messageId: "msg_plain",
+      encryptedPayload: "hello plaintext",
+    })
+  );
+  // Sender impersonation rejected
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_spoof").set({
+      ...validMsg,
+      messageId: "msg_spoof",
+      senderUid: ALICE_UID,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc(msgId).set(validMsg)
+  );
+
+  // Bob cannot edit Alice's message, but Bob CAN mark read receipt or pin
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc(msgId).update({
+      encryptedPayload: "v1:MTIzNDU2Nzg5MDEy:dGFtcGVyZWQ=",
+      isEdited: true,
+      editedAtMs: now + 50,
+      updatedAtMs: now + 50,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc(msgId).update({
+      deliveredAtMs: now + 60,
+      readAtMs: now + 70,
+      updatedAtMs: now + 70,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc(msgId).update({
+      isPinned: true,
+      pinnedByUid: BOB_UID,
+      updatedAtMs: now + 80,
+    })
+  );
+
+  // Alice can edit and tombstone-delete her own message, but never hard-delete
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc(msgId).update({
+      encryptedPayload: "v1:MTIzNDU2Nzg5MDEy:ZWRpdGVkQ2lwaGVydGV4dA==",
+      isEdited: true,
+      editedAtMs: now + 90,
+      updatedAtMs: now + 90,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc(msgId).update({
+      encryptedPayload: "v1:MTIzNDU2Nzg5MDEy:dG9tYnN0b25l",
+      isDeleted: true,
+      deletedAtMs: now + 100,
+      isPinned: false,
+      pinnedByUid: "",
+      updatedAtMs: now + 100,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc(msgId).delete()
+  );
+
+  // Payment request referencing an unauthorized split ID is rejected
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("msg_bad_ref").set({
+      ...validMsg,
+      messageId: "msg_bad_ref",
+      messageType: "PAYMENT_REQUEST",
+      referenceId: "nonexistent_split_999",
+    })
+  );
+});
+

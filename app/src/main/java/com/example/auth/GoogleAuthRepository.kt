@@ -1,6 +1,8 @@
 package com.example.auth
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -20,7 +22,9 @@ import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -76,7 +80,8 @@ class FirebaseGoogleAuthRepository(
             )
 
         return try {
-            val credentialManager = CredentialManager.create(activityContext)
+            val resolvedActivityContext = activityContext.findActivity() ?: activityContext
+            val credentialManager = CredentialManager.create(resolvedActivityContext)
             val googleOption = GetSignInWithGoogleOption.Builder(webClientId)
                 .setNonce(generateHashedNonce())
                 .build()
@@ -87,7 +92,7 @@ class FirebaseGoogleAuthRepository(
 
             val response = credentialManager.getCredential(
                 request = request,
-                context = activityContext
+                context = resolvedActivityContext
             )
 
             val credential = response.credential
@@ -176,12 +181,18 @@ class FirebaseGoogleAuthRepository(
         signOutInternal(auth)
     }
 
-    private suspend fun signOutInternal(auth: FirebaseAuth?) {
+    private suspend fun signOutInternal(auth: FirebaseAuth?) = withContext(NonCancellable) {
         runCatching { auth?.signOut() }
         runCatching {
             CredentialManager.create(appContext)
                 .clearCredentialState(ClearCredentialStateRequest())
         }
+    }
+
+    private tailrec fun Context.findActivity(): Activity? = when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
     }
 
     private fun generateHashedNonce(): String {

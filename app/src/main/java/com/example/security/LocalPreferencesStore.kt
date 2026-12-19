@@ -39,6 +39,43 @@ class LocalPreferencesStore(private val context: Context) {
         prefs[KEY_DEFAULT_UPI_ID].orEmpty()
     }
 
+    val showOnlineStatusFlow: Flow<Boolean> = context.vaultPrefsDataStore.data.map { prefs ->
+        prefs[KEY_CHAT_SHOW_ONLINE] ?: true
+    }
+
+    val showLastSeenFlow: Flow<Boolean> = context.vaultPrefsDataStore.data.map { prefs ->
+        prefs[KEY_CHAT_SHOW_LAST_SEEN] ?: true
+    }
+
+    val chatNotificationsEnabledFlow: Flow<Boolean> = context.vaultPrefsDataStore.data.map { prefs ->
+        prefs[KEY_CHAT_NOTIFICATIONS_ENABLED] ?: true
+    }
+
+    val widgetShowAmountsFlow: Flow<Boolean> = context.vaultPrefsDataStore.data.map { prefs ->
+        prefs[KEY_WIDGET_SHOW_AMOUNTS] ?: true
+    }
+
+    val customFxRatesRawFlow: Flow<String> = context.vaultPrefsDataStore.data.map { prefs ->
+        prefs[KEY_CUSTOM_FX_RATES].orEmpty()
+    }
+
+    val keyBackupOnboardingDismissedUidsFlow: Flow<Set<String>> = context.vaultPrefsDataStore.data.map { prefs ->
+        prefs[KEY_BACKUP_ONBOARDING_DISMISSED_UIDS]
+            .orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+
+    val lastSeenVersionCodeFlow: Flow<Int> = context.vaultPrefsDataStore.data.map { prefs ->
+        prefs[KEY_LAST_SEEN_VERSION_CODE] ?: 0
+    }
+
+    val dismissedUpdateVersionCodeFlow: Flow<Int> = context.vaultPrefsDataStore.data.map { prefs ->
+        prefs[KEY_DISMISSED_UPDATE_VERSION_CODE] ?: 0
+    }
+
     suspend fun setThemeMode(mode: ThemeMode) {
         context.vaultPrefsDataStore.edit { prefs ->
             prefs[KEY_THEME_MODE] = mode.name
@@ -75,6 +112,41 @@ class LocalPreferencesStore(private val context: Context) {
         }
     }
 
+    suspend fun setShowOnlineStatus(enabled: Boolean) {
+        context.vaultPrefsDataStore.edit { prefs ->
+            prefs[KEY_CHAT_SHOW_ONLINE] = enabled
+        }
+    }
+
+    suspend fun setShowLastSeen(enabled: Boolean) {
+        context.vaultPrefsDataStore.edit { prefs ->
+            prefs[KEY_CHAT_SHOW_LAST_SEEN] = enabled
+        }
+    }
+
+    suspend fun setChatNotificationsEnabled(enabled: Boolean) {
+        context.vaultPrefsDataStore.edit { prefs ->
+            prefs[KEY_CHAT_NOTIFICATIONS_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setWidgetShowAmounts(showAmounts: Boolean) {
+        context.vaultPrefsDataStore.edit { prefs ->
+            prefs[KEY_WIDGET_SHOW_AMOUNTS] = showAmounts
+        }
+    }
+
+    suspend fun setCustomFxRatesRaw(serialized: String) {
+        val clean = serialized.trim().take(512)
+        context.vaultPrefsDataStore.edit { prefs ->
+            if (clean.isEmpty()) {
+                prefs.remove(KEY_CUSTOM_FX_RATES)
+            } else {
+                prefs[KEY_CUSTOM_FX_RATES] = clean
+            }
+        }
+    }
+
     suspend fun getBackgroundReminderIntervalHours(): Int =
         backgroundReminderIntervalHoursFlow.first()
 
@@ -106,6 +178,35 @@ class LocalPreferencesStore(private val context: Context) {
     suspend fun setLastAlertKey(monthKey: String) {
         context.vaultPrefsDataStore.edit { prefs ->
             prefs[KEY_LAST_ALERT_MONTH] = monthKey
+        }
+    }
+
+    suspend fun markKeyBackupOnboardingDismissed(uid: String) {
+        val clean = uid.trim().replace(",", "")
+        if (clean.isEmpty()) return
+        context.vaultPrefsDataStore.edit { prefs ->
+            val current = prefs[KEY_BACKUP_ONBOARDING_DISMISSED_UIDS]
+                .orEmpty()
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+            current.add(clean)
+            prefs[KEY_BACKUP_ONBOARDING_DISMISSED_UIDS] = current.take(20).joinToString(",")
+        }
+    }
+
+    suspend fun setLastSeenVersionCode(versionCode: Int) {
+        if (versionCode <= 0) return
+        context.vaultPrefsDataStore.edit { prefs ->
+            prefs[KEY_LAST_SEEN_VERSION_CODE] = versionCode
+        }
+    }
+
+    suspend fun setDismissedUpdateVersionCode(versionCode: Int) {
+        if (versionCode <= 0) return
+        context.vaultPrefsDataStore.edit { prefs ->
+            prefs[KEY_DISMISSED_UPDATE_VERSION_CODE] = versionCode
         }
     }
 
@@ -146,5 +247,13 @@ class LocalPreferencesStore(private val context: Context) {
         private val KEY_BG_REMINDER_INTERVAL_HOURS = intPreferencesKey("bg_reminder_interval_hours")
         private val KEY_SPLIT_REMINDER_TIMESTAMPS = stringPreferencesKey("split_reminder_notified_timestamps")
         private val KEY_DEFAULT_UPI_ID = stringPreferencesKey("default_upi_id")
+        private val KEY_CHAT_SHOW_ONLINE = booleanPreferencesKey("chat_show_online_status")
+        private val KEY_CHAT_SHOW_LAST_SEEN = booleanPreferencesKey("chat_show_last_seen")
+        private val KEY_CHAT_NOTIFICATIONS_ENABLED = booleanPreferencesKey("chat_notifications_enabled")
+        private val KEY_WIDGET_SHOW_AMOUNTS = booleanPreferencesKey("widget_show_amounts")
+        private val KEY_CUSTOM_FX_RATES = stringPreferencesKey("custom_fx_rates_raw")
+        private val KEY_BACKUP_ONBOARDING_DISMISSED_UIDS = stringPreferencesKey("backup_onboarding_dismissed_uids")
+        private val KEY_LAST_SEEN_VERSION_CODE = intPreferencesKey("last_seen_version_code")
+        private val KEY_DISMISSED_UPDATE_VERSION_CODE = intPreferencesKey("dismissed_update_version_code")
     }
 }

@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">VaultLedger</string>
+    <string name="widget_summary_description">Today\'s spend, monthly budget &amp; quick actions</string>
+    <string name="shortcut_add_expense_short">Add Expense</string>
+    <string name="shortcut_add_expense_long">Log a new expense</string>
+    <string name="shortcut_scan_receipt_short">Scan Receipt</string>
+    <string name="shortcut_scan_receipt_long">Scan and log a receipt</string>
+    <string name="shortcut_log_income_short">Log Income</string>
+    <string name="shortcut_log_income_long">Record salary or refund</string>
 </resources>

@@ -618,6 +618,50 @@ class FriendDiscoveryRepository(
         )
     }
 
+    override suspend fun getDirectoryProfileByUid(
+        uid: String
+    ): Result<PublicUserProfile?> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return Result.success(null)
+        return try {
+            val snap = directoryCol().document(cleanUid).get().await()
+            if (snap.exists()) {
+                Result.success(snap.toPublicUserProfile())
+            } else {
+                Result.success(null)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            // Respect privacy: if the user disabled discoverability, Firestore returns PERMISSION_DENIED.
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                e.code == FirebaseFirestoreException.Code.NOT_FOUND
+            ) {
+                Result.success(null)
+            } else {
+                Result.failure(
+                    VaultSyncException(
+                        FirestoreErrorHandler.handleWithDiagnostics(
+                            throwable = e,
+                            operation = FirestoreOperation.READ,
+                            path = "user_directory/$cleanUid",
+                            expectedUid = cleanUid,
+                            streamName = "directory_profile_hydrate"
+                        ).userMessage,
+                        e
+                    )
+                )
+            }
+        } catch (e: Throwable) {
+            Result.failure(
+                VaultSyncException(
+                    FirestoreErrorHandler.handle(e, FirestoreOperation.READ, "user_directory/$cleanUid"),
+                    e
+                )
+            )
+        }
+    }
+
     override suspend fun searchByEmail(
         rawEmail: String,
         excludeUid: String

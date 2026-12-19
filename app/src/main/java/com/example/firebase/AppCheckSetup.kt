@@ -7,6 +7,7 @@ import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
+import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
@@ -83,8 +84,13 @@ fun configureAppCheck(context: Context, intent: Intent? = null) {
                 )
             }
         } else {
-            runCatching {
-                Log.w(APP_CHECK_TAG, "No App Check provider installed for non-debug build")
+            val resId = context.resources.getIdentifier("recaptcha_site_key", "string", context.packageName)
+            val siteKey = if (resId != 0) runCatching { context.getString(resId) }.getOrNull().orEmpty() else ""
+            if (siteKey.isNotBlank()) {
+                appCheck.installAppCheckProviderFactory(RecaptchaAppCheckProviderFactory.getInstance(siteKey))
+                runCatching { Log.i(APP_CHECK_TAG, "Installed RecaptchaAppCheckProviderFactory") }
+            } else {
+                runCatching { Log.w(APP_CHECK_TAG, "recaptcha_site_key resource missing for release build") }
             }
         }
     }

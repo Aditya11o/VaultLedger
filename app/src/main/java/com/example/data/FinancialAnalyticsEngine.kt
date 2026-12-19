@@ -191,6 +191,51 @@ object FinancialAnalyticsEngine {
             .divide(BigDecimal.valueOf(budgetMinorUnits), 0, RoundingMode.HALF_UP)
             .toInt()
     }
+
+    /**
+     * Computes a rolling [monthCount]-month Income vs. Expenses vs. Net Savings trend
+     * series ending at [endMonthKey] (inclusive), ordered oldest -> newest.
+     */
+    fun computeSixMonthTrends(
+        endMonthKey: String,
+        expenses: List<ExpenseItem>,
+        incomes: List<IncomeEntry>,
+        monthCount: Int = 6
+    ): List<MonthlyTrendPoint> {
+        val count = monthCount.coerceIn(2, 12)
+        val validExpenses = expenses.filter { !it.decryptionError }
+        val validIncomes = incomes.filter { !it.decryptionError }
+        val expenseByMonth = validExpenses.groupBy { it.monthKey }
+            .mapValues { (_, list) -> list.sumOf { it.amountCents } }
+        val incomeByMonth = validIncomes.groupBy { it.monthKey }
+            .mapValues { (_, list) -> list.sumOf { it.amountCents } }
+
+        return ((count - 1) downTo 0).map { offset ->
+            val mk = LedgerFormatting.shiftMonthKey(endMonthKey, -offset)
+            val income = incomeByMonth[mk] ?: 0L
+            val expense = expenseByMonth[mk] ?: 0L
+            val net = income - expense
+            val savingsRate = if (income > 0L) {
+                BigDecimal.valueOf(net)
+                    .multiply(BigDecimal.valueOf(100L))
+                    .divide(BigDecimal.valueOf(income), 0, RoundingMode.HALF_UP)
+                    .toInt()
+            } else {
+                null
+            }
+            val shortLabel = LedgerFormatting.formatMonthLabel(mk)
+                .substringBefore(' ')
+                .take(3)
+            MonthlyTrendPoint(
+                monthKey = mk,
+                shortLabel = shortLabel,
+                incomeCents = income,
+                expenseCents = expense,
+                netSavingsCents = net,
+                savingsRatePct = savingsRate
+            )
+        }
+    }
 }
 
 /**

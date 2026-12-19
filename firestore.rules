@@ -123,7 +123,7 @@ service cloud.firestore {
         && isNonEmptyString(data.displayName, 80)
         && data.email is string
         && data.email.size() <= 160
-        && data.email == request.auth.token.email
+        && data.email.lower() == request.auth.token.email.lower()
         && isNonEmptyString(data.currencyCode, 6)
         && data.monthlyBudgetCents is int
         && data.monthlyBudgetCents >= 0
@@ -210,12 +210,46 @@ service cloud.firestore {
           'createdAtMs', 'updatedAtMs'
         ])
         && data.keys().hasOnly([
-          'monthKey', 'occurredAtMs', 'encryptedPayload', 'encryptionVersion',
+          'monthKey', 'occurredAtMs', 'source', 'encryptedPayload', 'encryptionVersion',
           'createdAtMs', 'updatedAtMs'
         ])
         && isValidMonthKey(data.monthKey)
         && data.occurredAtMs is int && data.occurredAtMs > 0
+        && (!('source' in data) || data.source in ['salary', 'freelance', 'refund', 'dividend', 'gift', 'other'])
         && isValidV1Ciphertext(data.encryptedPayload, 16384)
+        && data.encryptionVersion is int && data.encryptionVersion == 1
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
+    }
+
+    function isValidEncryptedAccount(data) {
+      return data.keys().hasAll([
+          'accountType', 'archived', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'accountType', 'archived', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.accountType in ['bank', 'cash', 'credit_card', 'upi_wallet', 'savings']
+        && data.archived is bool
+        && isValidV1Ciphertext(data.encryptedPayload, 8192)
+        && data.encryptionVersion is int && data.encryptionVersion == 1
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
+    }
+
+    function isValidEncryptedSavingsGoal(data) {
+      return data.keys().hasAll([
+          'targetDateMs', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'targetDateMs', 'encryptedPayload', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.targetDateMs is int && data.targetDateMs > 0
+        && isValidV1Ciphertext(data.encryptedPayload, 8192)
         && data.encryptionVersion is int && data.encryptionVersion == 1
         && data.createdAtMs is int && data.createdAtMs > 0
         && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
@@ -1048,6 +1082,20 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId) && prefId == 'settings';
       }
 
+      match /chat_keys/{keyDocId} {
+        allow get: if isVerifiedOwner(userId) && keyDocId == 'identity';
+        allow list: if false;
+        allow create: if isVerifiedOwner(userId)
+          && keyDocId == 'identity'
+          && isValidChatIdentityBackup(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && keyDocId == 'identity'
+          && isValidChatIdentityBackup(incoming())
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if false;
+      }
+
       match /income/{incomeId} {
         allow get, list: if isVerifiedOwner(userId);
         allow create: if isVerifiedOwner(userId)
@@ -1056,6 +1104,45 @@ service cloud.firestore {
         allow update: if isVerifiedOwner(userId)
           && isValidId(incomeId)
           && isValidEncryptedIncome(incoming())
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
+      }
+
+      match /incomes/{incomeId} {
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(incomeId)
+          && isValidEncryptedIncome(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(incomeId)
+          && isValidEncryptedIncome(incoming())
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
+      }
+
+      match /accounts/{accountId} {
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(accountId)
+          && isValidEncryptedAccount(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(accountId)
+          && isValidEncryptedAccount(incoming())
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().updatedAtMs >= existing().updatedAtMs;
+        allow delete: if isVerifiedOwner(userId);
+      }
+
+      match /savings_goals/{goalId} {
+        allow get, list: if isVerifiedOwner(userId);
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(goalId)
+          && isValidEncryptedSavingsGoal(incoming());
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(goalId)
+          && isValidEncryptedSavingsGoal(incoming())
           && incoming().createdAtMs == existing().createdAtMs
           && incoming().updatedAtMs >= existing().updatedAtMs;
         allow delete: if isVerifiedOwner(userId);
@@ -1487,6 +1574,606 @@ service cloud.firestore {
           || isValidSharedExpenseDebtorClaimUpdate(existing(), incoming(), splitId)
         );
       allow delete: if false;
+    }
+
+    // =========================================================================
+    // 8. REAL-TIME E2EE FRIENDS CHAT & INTEGRATED PAYMENT CARDS
+    // =========================================================================
+
+    function deterministicConversationId(uidA, uidB) {
+      return 'conv_' + (uidA < uidB ? (uidA + '_' + uidB) : (uidB + '_' + uidA));
+    }
+
+    function isConversationIdParticipant(conversationId) {
+      let uid = request.auth.uid;
+      let hasPrefix = conversationId is string && conversationId.size() > 5 && conversationId[0:5] == 'conv_';
+      let rest = hasPrefix ? conversationId[5:conversationId.size()] : '';
+      let prefixLen = uid.size() + 1;
+      return hasPrefix
+        && rest.size() > prefixLen
+        && (rest[0:prefixLen] == (uid + '_')
+          || rest[rest.size() - prefixLen : rest.size()] == ('_' + uid));
+    }
+
+    function areConnectedRegisteredFriends(uidA, uidB) {
+      return uidA != uidB
+        && exists(/databases/$(database)/documents/users/$(uidA)/friends/$('reg_' + uidB))
+        && exists(/databases/$(database)/documents/users/$(uidB)/friends/$('reg_' + uidA))
+        && get(/databases/$(database)/documents/users/$(uidA)/friends/$('reg_' + uidB)).data.contactType == 'REGISTERED'
+        && get(/databases/$(database)/documents/users/$(uidB)/friends/$('reg_' + uidA)).data.contactType == 'REGISTERED';
+    }
+
+    function isVerifiedConversationParticipant(conversationId) {
+      return isVerifiedUser()
+        && isValidId(conversationId)
+        && exists(/databases/$(database)/documents/conversations/$(conversationId))
+        && (request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantUids);
+    }
+
+    function isValidEcdhEnvelope(val) {
+      return val is string
+        && val.size() >= 32
+        && val.size() <= 1024
+        && val.matches('^ecdh1:[A-Za-z0-9+/=_-]+:[A-Za-z0-9+/=_-]+:[A-Za-z0-9+/=_-]+$');
+    }
+
+    function isValidWrappedKeysMap(wk, participants) {
+      return wk is map
+        && wk.size() >= 1
+        && wk.size() <= 2
+        && wk.keys().hasOnly(participants)
+        && (!(participants[0] in wk) || isValidEcdhEnvelope(wk[participants[0]]))
+        && (!(participants[1] in wk) || isValidEcdhEnvelope(wk[participants[1]]));
+    }
+
+    function isValidChatIdentityBackup(data) {
+      return data.keys().hasAll([
+          'keyId', 'publicKeyB64', 'encryptedPrivateKey', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'keyId', 'publicKeyB64', 'encryptedPrivateKey', 'encryptionVersion',
+          'createdAtMs', 'updatedAtMs'
+        ])
+        && isNonEmptyString(data.keyId, 32)
+        && isNonEmptyString(data.publicKeyB64, 512)
+        && isValidV1Ciphertext(data.encryptedPrivateKey, 4096)
+        && data.encryptionVersion == 1
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs >= data.createdAtMs;
+    }
+
+    function isValidUserChatPublicKey(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'publicKeyB64', 'keyId', 'showOnlineStatus', 'showLastSeen',
+          'isOnline', 'lastActiveAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'publicKeyB64', 'keyId', 'showOnlineStatus', 'showLastSeen',
+          'isOnline', 'lastActiveAtMs', 'updatedAtMs', 'savedUpiId'
+        ])
+        && data.uid == userId
+        && isNonEmptyString(data.publicKeyB64, 512)
+        && isNonEmptyString(data.keyId, 32)
+        && data.showOnlineStatus is bool
+        && data.showLastSeen is bool
+        && data.isOnline is bool
+        && data.lastActiveAtMs is int && data.lastActiveAtMs >= 0
+        && data.updatedAtMs is int && data.updatedAtMs > 0
+        && isOptionalString(data, 'savedUpiId', 80);
+    }
+
+    function isValidConversationCreate(data, conversationId) {
+      return isValidId(conversationId)
+        && data.keys().hasAll([
+          'conversationId', 'participantUids', 'keyVersion', 'wrappedKeys', 'keyHistory',
+          'pinnedMessageId', 'lastMessageId', 'lastMessageSenderUid', 'lastMessageType',
+          'lastMessageAtMs', 'lastMessageEncryptedPreview', 'lastMessagePreviewKeyVersion',
+          'createdByUid', 'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'conversationId', 'participantUids', 'keyVersion', 'wrappedKeys', 'keyHistory',
+          'pinnedMessageId', 'lastMessageId', 'lastMessageSenderUid', 'lastMessageType',
+          'lastMessageAtMs', 'lastMessageEncryptedPreview', 'lastMessagePreviewKeyVersion',
+          'createdByUid', 'createdAtMs', 'updatedAtMs'
+        ])
+        && data.conversationId == conversationId
+        && data.participantUids is list
+        && data.participantUids.size() == 2
+        && data.participantUids[0] is string
+        && data.participantUids[1] is string
+        && data.participantUids[0] < data.participantUids[1]
+        && (request.auth.uid in data.participantUids)
+        && conversationId == deterministicConversationId(data.participantUids[0], data.participantUids[1])
+        && areConnectedRegisteredFriends(data.participantUids[0], data.participantUids[1])
+        && data.keyVersion == 1
+        && isValidWrappedKeysMap(data.wrappedKeys, data.participantUids)
+        && (request.auth.uid in data.wrappedKeys)
+        && data.keyHistory is map && data.keyHistory.size() == 0
+        && data.pinnedMessageId is string && data.pinnedMessageId == ''
+        && data.lastMessageId is string && data.lastMessageId == ''
+        && data.lastMessageSenderUid is string && data.lastMessageSenderUid == ''
+        && data.lastMessageType == 'TEXT'
+        && data.lastMessageAtMs is int && data.lastMessageAtMs == 0
+        && data.lastMessageEncryptedPreview is string && data.lastMessageEncryptedPreview == ''
+        && data.lastMessagePreviewKeyVersion is int && data.lastMessagePreviewKeyVersion == 1
+        && data.createdByUid == request.auth.uid
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs == data.createdAtMs;
+    }
+
+    function isValidConversationUpdate(prev, next, conversationId) {
+      return next.keys().hasAll([
+          'conversationId', 'participantUids', 'keyVersion', 'wrappedKeys', 'keyHistory',
+          'pinnedMessageId', 'lastMessageId', 'lastMessageSenderUid', 'lastMessageType',
+          'lastMessageAtMs', 'lastMessageEncryptedPreview', 'lastMessagePreviewKeyVersion',
+          'createdByUid', 'createdAtMs', 'updatedAtMs'
+        ])
+        && next.keys().hasOnly([
+          'conversationId', 'participantUids', 'keyVersion', 'wrappedKeys', 'keyHistory',
+          'pinnedMessageId', 'lastMessageId', 'lastMessageSenderUid', 'lastMessageType',
+          'lastMessageAtMs', 'lastMessageEncryptedPreview', 'lastMessagePreviewKeyVersion',
+          'createdByUid', 'createdAtMs', 'updatedAtMs'
+        ])
+        && next.conversationId == prev.conversationId
+        && next.conversationId == conversationId
+        && next.participantUids == prev.participantUids
+        && next.createdByUid == prev.createdByUid
+        && next.createdAtMs == prev.createdAtMs
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs
+        && next.keyVersion is int
+        && next.keyVersion >= prev.keyVersion
+        && next.keyVersion <= prev.keyVersion + 1
+        && isValidWrappedKeysMap(next.wrappedKeys, prev.participantUids)
+        && next.keyHistory is map && next.keyHistory.size() <= 8
+        && next.pinnedMessageId is string && next.pinnedMessageId.size() <= 128
+        && next.lastMessageId is string && next.lastMessageId.size() <= 128
+        && (next.lastMessageSenderUid == '' || (next.lastMessageSenderUid in prev.participantUids))
+        && next.lastMessageType in ['TEXT', 'IMAGE', 'PAYMENT_REQUEST', 'SPLIT_EXPENSE', 'UPI_PAYMENT_INTENT', 'SETTLEMENT_EVENT']
+        && next.lastMessageAtMs is int && next.lastMessageAtMs >= prev.lastMessageAtMs
+        && (next.lastMessageEncryptedPreview == '' || isValidV1Ciphertext(next.lastMessageEncryptedPreview, 512))
+        && next.lastMessagePreviewKeyVersion is int && next.lastMessagePreviewKeyVersion >= 1 && next.lastMessagePreviewKeyVersion <= next.keyVersion
+        && next.diff(prev).affectedKeys().hasOnly([
+          'keyVersion', 'wrappedKeys', 'keyHistory', 'pinnedMessageId',
+          'lastMessageId', 'lastMessageSenderUid', 'lastMessageType',
+          'lastMessageAtMs', 'lastMessageEncryptedPreview', 'lastMessagePreviewKeyVersion',
+          'updatedAtMs'
+        ]);
+    }
+
+    function isValidParticipantState(data, participantUid) {
+      return data.keys().hasAll([
+          'uid', 'lastReadAtMs', 'lastDeliveredAtMs', 'isTyping',
+          'typingUpdatedAtMs', 'muted', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'lastReadAtMs', 'lastDeliveredAtMs', 'isTyping',
+          'typingUpdatedAtMs', 'muted', 'updatedAtMs'
+        ])
+        && data.uid == participantUid
+        && data.lastReadAtMs is int && data.lastReadAtMs >= 0
+        && data.lastDeliveredAtMs is int && data.lastDeliveredAtMs >= 0
+        && data.isTyping is bool
+        && data.typingUpdatedAtMs is int && data.typingUpdatedAtMs >= 0
+        && data.muted is bool
+        && data.updatedAtMs is int && data.updatedAtMs > 0;
+    }
+
+    function isValidMessageReference(data) {
+      return data.referenceId is string
+        && data.referenceId.size() <= 128
+        && (
+          data.referenceId == ''
+          || !(data.messageType in ['PAYMENT_REQUEST', 'SPLIT_EXPENSE'])
+          || (
+            exists(/databases/$(database)/documents/shared_expenses/$(data.referenceId))
+            && (request.auth.uid in get(/databases/$(database)/documents/shared_expenses/$(data.referenceId)).data.participantUids)
+          )
+        );
+    }
+
+    function isValidChatMessageCreate(data, conversationId, messageId) {
+      let parent = get(/databases/$(database)/documents/conversations/$(conversationId)).data;
+      return isValidId(conversationId)
+        && isValidId(messageId)
+        && data.keys().hasAll([
+          'messageId', 'conversationId', 'participantUids', 'senderUid',
+          'messageType', 'keyVersion', 'encryptedPayload', 'referenceId',
+          'createdAtMs', 'updatedAtMs', 'isEdited', 'editedAtMs',
+          'isDeleted', 'deletedAtMs', 'isPinned', 'pinnedByUid',
+          'requestDeclined', 'declinedAtMs', 'deliveredAtMs', 'readAtMs'
+        ])
+        && data.keys().hasOnly([
+          'messageId', 'conversationId', 'participantUids', 'senderUid',
+          'messageType', 'keyVersion', 'encryptedPayload', 'referenceId',
+          'createdAtMs', 'updatedAtMs', 'isEdited', 'editedAtMs',
+          'isDeleted', 'deletedAtMs', 'isPinned', 'pinnedByUid',
+          'requestDeclined', 'declinedAtMs', 'deliveredAtMs', 'readAtMs',
+          'reactions'
+        ])
+        && (request.auth.uid in parent.participantUids)
+        && data.messageId == messageId
+        && data.conversationId == conversationId
+        && data.participantUids == parent.participantUids
+        && data.senderUid == request.auth.uid
+        && data.messageType in ['TEXT', 'IMAGE', 'PAYMENT_REQUEST', 'SPLIT_EXPENSE', 'UPI_PAYMENT_INTENT', 'SETTLEMENT_EVENT']
+        && data.keyVersion is int && data.keyVersion >= 1 && data.keyVersion <= parent.keyVersion
+        && (
+          data.messageType == 'IMAGE'
+            ? isValidV1Ciphertext(data.encryptedPayload, 120000)
+            : isValidV1Ciphertext(data.encryptedPayload, 16384)
+        )
+        && isValidMessageReference(data)
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs == data.createdAtMs
+        && data.isEdited == false && data.editedAtMs == 0
+        && data.isDeleted == false && data.deletedAtMs == 0
+        && data.isPinned == false && data.pinnedByUid == ''
+        && data.requestDeclined == false && data.declinedAtMs == 0
+        && data.deliveredAtMs == 0 && data.readAtMs == 0
+        && (!('reactions' in data) || (data.reactions is map && data.reactions.size() == 0));
+    }
+
+    function hasImmutableChatMessageCore(prev, next, conversationId, messageId) {
+      return next.keys().hasAll([
+          'messageId', 'conversationId', 'participantUids', 'senderUid',
+          'messageType', 'keyVersion', 'encryptedPayload', 'referenceId',
+          'createdAtMs', 'updatedAtMs', 'isEdited', 'editedAtMs',
+          'isDeleted', 'deletedAtMs', 'isPinned', 'pinnedByUid',
+          'requestDeclined', 'declinedAtMs', 'deliveredAtMs', 'readAtMs'
+        ])
+        && next.keys().hasOnly([
+          'messageId', 'conversationId', 'participantUids', 'senderUid',
+          'messageType', 'keyVersion', 'encryptedPayload', 'referenceId',
+          'createdAtMs', 'updatedAtMs', 'isEdited', 'editedAtMs',
+          'isDeleted', 'deletedAtMs', 'isPinned', 'pinnedByUid',
+          'requestDeclined', 'declinedAtMs', 'deliveredAtMs', 'readAtMs',
+          'reactions'
+        ])
+        && next.messageId == prev.messageId && next.messageId == messageId
+        && next.conversationId == prev.conversationId && next.conversationId == conversationId
+        && next.participantUids == prev.participantUids
+        && next.senderUid == prev.senderUid
+        && next.messageType == prev.messageType
+        && next.keyVersion == prev.keyVersion
+        && next.referenceId == prev.referenceId
+        && next.createdAtMs == prev.createdAtMs
+        && next.updatedAtMs is int && next.updatedAtMs >= prev.updatedAtMs;
+    }
+
+    function isValidChatMessageUpdate(prev, next, conversationId, messageId) {
+      let diff = next.diff(prev).affectedKeys();
+      let isSenderEdit = prev.senderUid == request.auth.uid
+        && prev.messageType == 'TEXT'
+        && prev.isDeleted == false
+        && diff.hasOnly(['encryptedPayload', 'isEdited', 'editedAtMs', 'updatedAtMs'])
+        && isValidV1Ciphertext(next.encryptedPayload, 16384)
+        && next.isEdited == true
+        && next.editedAtMs is int && next.editedAtMs > 0;
+      let isSenderDelete = prev.senderUid == request.auth.uid
+        && prev.isDeleted == false
+        && diff.hasOnly(['encryptedPayload', 'isDeleted', 'deletedAtMs', 'isPinned', 'pinnedByUid', 'updatedAtMs'])
+        && isValidV1Ciphertext(next.encryptedPayload, 512)
+        && next.isDeleted == true
+        && next.deletedAtMs is int && next.deletedAtMs > 0
+        && next.isPinned == false
+        && next.pinnedByUid == '';
+      let isPinToggle = prev.isDeleted == false
+        && diff.hasOnly(['isPinned', 'pinnedByUid', 'updatedAtMs'])
+        && next.isPinned is bool
+        && ((next.isPinned == true && next.pinnedByUid == request.auth.uid)
+          || (next.isPinned == false && next.pinnedByUid == ''));
+      let isRecipientDecline = prev.senderUid != request.auth.uid
+        && prev.messageType == 'PAYMENT_REQUEST'
+        && prev.isDeleted == false
+        && prev.requestDeclined == false
+        && diff.hasOnly(['requestDeclined', 'declinedAtMs', 'updatedAtMs'])
+        && next.requestDeclined == true
+        && next.declinedAtMs is int && next.declinedAtMs > 0;
+      let isRecipientReceipt = prev.senderUid != request.auth.uid
+        && diff.hasOnly(['deliveredAtMs', 'readAtMs', 'updatedAtMs'])
+        && next.deliveredAtMs is int && next.deliveredAtMs >= prev.deliveredAtMs
+        && next.readAtMs is int && next.readAtMs >= prev.readAtMs;
+      let isReactionToggle = prev.isDeleted == false
+        && diff.hasOnly(['reactions', 'updatedAtMs'])
+        && next.reactions is map
+        && next.reactions.size() <= 4
+        && next.reactions.keys().hasOnly(prev.participantUids)
+        && (!(request.auth.uid in next.reactions)
+          || (next.reactions[request.auth.uid] is string
+            && next.reactions[request.auth.uid].size() > 0
+            && next.reactions[request.auth.uid].size() <= 16));
+      return hasImmutableChatMessageCore(prev, next, conversationId, messageId)
+        && (isSenderEdit || isSenderDelete || isPinToggle || isRecipientDecline || isRecipientReceipt || isReactionToggle);
+    }
+
+    match /user_chat_keys/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId);
+      allow list: if false;
+      allow create, update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserChatPublicKey(incoming(), userId);
+      allow delete: if isVerifiedOwner(userId);
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if isVerifiedUser()
+        && (
+          (resource == null && isConversationIdParticipant(conversationId))
+          || (resource != null && (request.auth.uid in resource.data.participantUids))
+        );
+      allow list: if isVerifiedUser()
+        && (request.auth.uid in resource.data.participantUids);
+      allow create: if isVerifiedUser()
+        && isValidConversationCreate(incoming(), conversationId);
+      allow update: if isVerifiedUser()
+        && (request.auth.uid in existing().participantUids)
+        && isValidConversationUpdate(existing(), incoming(), conversationId);
+      allow delete: if false;
+
+      match /participants/{participantUid} {
+        allow get, list: if isVerifiedConversationParticipant(conversationId);
+        allow create, update: if isVerifiedOwner(participantUid)
+          && isVerifiedConversationParticipant(conversationId)
+          && isValidParticipantState(incoming(), participantUid);
+        allow delete: if false;
+      }
+
+      match /messages/{messageId} {
+        allow get: if isVerifiedConversationParticipant(conversationId);
+        allow list: if isVerifiedConversationParticipant(conversationId);
+        allow create: if isVerifiedUser()
+          && isValidChatMessageCreate(incoming(), conversationId, messageId);
+        allow update: if isVerifiedUser()
+          && (request.auth.uid in existing().participantUids)
+          && isValidChatMessageUpdate(existing(), incoming(), conversationId, messageId);
+        allow delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // 9. GROUP SPACES & SMART DEBT SIMPLIFICATION (/group_spaces/{groupId})
+    // =========================================================================
+
+    function isValidGroupSpaceCreate(data, groupId) {
+      return isValidId(groupId)
+        && data.keys().hasAll([
+          'name', 'description', 'currencyCode', 'createdByUid',
+          'memberUids', 'memberNames', 'memberUpiIds',
+          'totalSpendCents', 'expenseCount', 'createdAtMs', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'name', 'description', 'currencyCode', 'createdByUid',
+          'memberUids', 'memberNames', 'memberUpiIds',
+          'totalSpendCents', 'expenseCount', 'archived', 'createdAtMs', 'updatedAtMs'
+        ])
+        && isNonEmptyString(data.name, 60)
+        && data.description is string && data.description.size() <= 160
+        && isNonEmptyString(data.currencyCode, 6)
+        && data.createdByUid == request.auth.uid
+        && data.memberUids is list
+        && data.memberUids.size() >= 2
+        && data.memberUids.size() <= 20
+        && (request.auth.uid in data.memberUids)
+        && data.memberNames is map
+        && data.memberNames.size() >= 2
+        && data.memberNames.size() <= 20
+        && data.memberUpiIds is map
+        && data.memberUpiIds.size() <= 20
+        && data.totalSpendCents is int && data.totalSpendCents == 0
+        && data.expenseCount is int && data.expenseCount == 0
+        && (!('archived' in data) || data.archived == false)
+        && data.createdAtMs is int && data.createdAtMs > 0
+        && data.updatedAtMs is int && data.updatedAtMs == data.createdAtMs;
+    }
+
+    function isValidGroupSpaceExpenseCountUpdate(prev, next, diff) {
+      return (request.auth.uid in prev.memberUids)
+        && prev.get('archived', false) == false
+        && diff.hasOnly(['totalSpendCents', 'expenseCount', 'updatedAtMs'])
+        && next.totalSpendCents is int
+        && next.totalSpendCents >= 0
+        && next.totalSpendCents <= 1000000000
+        && next.expenseCount is int
+        && next.expenseCount == prev.expenseCount + 1
+        && next.updatedAtMs is int
+        && next.updatedAtMs >= prev.updatedAtMs;
+    }
+
+    function isValidGroupSpaceMetadataUpdate(prev, next, diff) {
+      return request.auth.uid == prev.createdByUid
+        && diff.hasOnly(['name', 'description', 'archived', 'updatedAtMs'])
+        && isNonEmptyString(next.name, 60)
+        && next.description is string && next.description.size() <= 160
+        && (!('archived' in next) || next.archived is bool)
+        && next.updatedAtMs is int
+        && next.updatedAtMs >= prev.updatedAtMs;
+    }
+
+    function isValidGroupSpaceMembersUpdate(prev, next, diff) {
+      return request.auth.uid == prev.createdByUid
+        && diff.hasOnly(['memberUids', 'memberNames', 'memberUpiIds', 'updatedAtMs'])
+        && next.memberUids is list
+        && next.memberUids.size() >= 2
+        && next.memberUids.size() <= 20
+        && (prev.createdByUid in next.memberUids)
+        && next.memberNames is map
+        && next.memberNames.size() == next.memberUids.size()
+        && next.memberNames.keys().hasOnly(next.memberUids)
+        && next.memberUpiIds is map
+        && next.memberUpiIds.size() <= 20
+        && next.updatedAtMs is int
+        && next.updatedAtMs >= prev.updatedAtMs;
+    }
+
+    function isValidGroupSpaceLeaveUpdate(prev, next, diff) {
+      let nameDiff = next.memberNames.diff(prev.memberNames);
+      return request.auth.uid != prev.createdByUid
+        && (request.auth.uid in prev.memberUids)
+        && prev.memberUids.size() > 2
+        && diff.hasOnly(['memberUids', 'memberNames', 'memberUpiIds', 'updatedAtMs'])
+        && next.memberUids is list
+        && next.memberUids.size() == prev.memberUids.size() - 1
+        && !(request.auth.uid in next.memberUids)
+        && prev.memberUids.hasAll(next.memberUids)
+        && next.memberNames is map
+        && !(request.auth.uid in next.memberNames)
+        && nameDiff.removedKeys().hasOnly([request.auth.uid])
+        && nameDiff.addedKeys().size() == 0
+        && nameDiff.changedKeys().size() == 0
+        && next.updatedAtMs is int
+        && next.updatedAtMs >= prev.updatedAtMs;
+    }
+
+    function isValidGroupSpaceUpdate(prev, next) {
+      let diff = next.diff(prev).affectedKeys();
+      return next.currencyCode == prev.currencyCode
+        && next.createdByUid == prev.createdByUid
+        && next.createdAtMs == prev.createdAtMs
+        && next.keys().hasOnly([
+          'name', 'description', 'currencyCode', 'createdByUid',
+          'memberUids', 'memberNames', 'memberUpiIds',
+          'totalSpendCents', 'expenseCount', 'archived', 'createdAtMs', 'updatedAtMs'
+        ])
+        && (
+          isValidGroupSpaceExpenseCountUpdate(prev, next, diff)
+          || isValidGroupSpaceMetadataUpdate(prev, next, diff)
+          || isValidGroupSpaceMembersUpdate(prev, next, diff)
+          || isValidGroupSpaceLeaveUpdate(prev, next, diff)
+        );
+    }
+
+    function isVerifiedGroupSpaceMember(groupId) {
+      return isVerifiedUser()
+        && isValidId(groupId)
+        && exists(/databases/$(database)/documents/group_spaces/$(groupId))
+        && (request.auth.uid in get(/databases/$(database)/documents/group_spaces/$(groupId)).data.memberUids);
+    }
+
+    function isValidGroupSpaceReversalCreate(data, groupId, expenseId, parent) {
+      let orig = get(/databases/$(database)/documents/group_spaces/$(groupId)/expenses/$(data.reversesExpenseId)).data;
+      let lockAfter = getAfter(/databases/$(database)/documents/group_spaces/$(groupId)/reversals/$(data.reversesExpenseId)).data;
+      return ('reversesExpenseId' in data)
+        && isValidId(data.reversesExpenseId)
+        && data.reversesExpenseId != expenseId
+        && orig.groupId == groupId
+        && orig.get('isReversal', false) == false
+        && (
+          request.auth.uid == orig.paidByUid
+          || request.auth.uid == orig.get('createdByUid', '')
+          || request.auth.uid == parent.createdByUid
+        )
+        && !exists(/databases/$(database)/documents/group_spaces/$(groupId)/reversals/$(data.reversesExpenseId))
+        && lockAfter.groupId == groupId
+        && lockAfter.originalExpenseId == data.reversesExpenseId
+        && lockAfter.reversalExpenseId == expenseId
+        && lockAfter.reversedByUid == request.auth.uid
+        && data.amountCents == orig.amountCents
+        && data.paidByUid == orig.paidByUid
+        && data.shareByUid == orig.shareByUid;
+    }
+
+    function isValidGroupSpaceExpenseCreate(data, groupId, expenseId) {
+      let parent = get(/databases/$(database)/documents/group_spaces/$(groupId)).data;
+      let isRev = data.get('isReversal', false) == true;
+      let settlementStatus = data.get('settlementStatus', 'CONFIRMED');
+      let isSettlementOk = !data.isSettlement || isRev || (
+        settlementStatus == 'PENDING_CONFIRMATION'
+        || (
+          settlementStatus == 'CONFIRMED'
+          && (request.auth.uid in data.shareByUid.keys())
+          && request.auth.uid != data.paidByUid
+        )
+      );
+      return isValidId(groupId)
+        && isValidId(expenseId)
+        && (request.auth.uid in parent.memberUids)
+        && parent.get('archived', false) == false
+        && data.keys().hasAll([
+          'groupId', 'memberUids', 'title', 'paidByUid', 'paidByName',
+          'amountCents', 'shareByUid', 'isSettlement', 'note',
+          'occurredAtMs', 'createdAtMs'
+        ])
+        && data.keys().hasOnly([
+          'groupId', 'memberUids', 'title', 'paidByUid', 'paidByName',
+          'amountCents', 'shareByUid', 'isSettlement', 'settlementStatus',
+          'isReversal', 'reversesExpenseId', 'createdByUid',
+          'confirmedByUid', 'confirmedAtMs', 'note',
+          'occurredAtMs', 'createdAtMs'
+        ])
+        && data.groupId == groupId
+        && data.memberUids == parent.memberUids
+        && isNonEmptyString(data.title, 80)
+        && isNonEmptyString(data.paidByUid, 128)
+        && (data.paidByUid in parent.memberUids)
+        && isNonEmptyString(data.paidByName, 60)
+        && data.amountCents is int && data.amountCents > 0 && data.amountCents <= 1000000000
+        && data.shareByUid is map && data.shareByUid.size() >= 1 && data.shareByUid.size() <= 20
+        && data.isSettlement is bool
+        && settlementStatus in ['CONFIRMED', 'PENDING_CONFIRMATION', 'DECLINED']
+        && (!('isReversal' in data) || data.isReversal is bool)
+        && (!('createdByUid' in data) || data.createdByUid == request.auth.uid)
+        && (!('confirmedByUid' in data) || (data.confirmedByUid is string && data.confirmedByUid.size() <= 128))
+        && (!('confirmedAtMs' in data) || (data.confirmedAtMs is int && data.confirmedAtMs >= 0))
+        && isSettlementOk
+        && (!isRev || isValidGroupSpaceReversalCreate(data, groupId, expenseId, parent))
+        && data.note is string && data.note.size() <= 200
+        && data.occurredAtMs is int && data.occurredAtMs > 0
+        && data.createdAtMs is int && data.createdAtMs > 0;
+    }
+
+    function isValidGroupSettlementDecision(prev, next, groupId) {
+      let diff = next.diff(prev).affectedKeys();
+      return isVerifiedGroupSpaceMember(groupId)
+        && prev.isSettlement == true
+        && prev.get('isReversal', false) == false
+        && prev.get('settlementStatus', 'CONFIRMED') == 'PENDING_CONFIRMATION'
+        && (request.auth.uid in prev.shareByUid.keys())
+        && request.auth.uid != prev.paidByUid
+        && diff.hasOnly(['settlementStatus', 'confirmedByUid', 'confirmedAtMs'])
+        && next.settlementStatus in ['CONFIRMED', 'DECLINED']
+        && next.confirmedByUid == request.auth.uid
+        && next.confirmedAtMs is int && next.confirmedAtMs > 0;
+    }
+
+    match /group_spaces/{groupId} {
+      allow get: if isVerifiedUser() && resource != null && (request.auth.uid in resource.data.memberUids);
+      allow list: if isVerifiedUser() && (request.auth.uid in resource.data.memberUids);
+      allow create: if isVerifiedUser() && isValidGroupSpaceCreate(incoming(), groupId);
+      allow update: if isVerifiedUser() && isValidGroupSpaceUpdate(existing(), incoming());
+      allow delete: if isVerifiedUser() && existing().createdByUid == request.auth.uid;
+
+      match /expenses/{expenseId} {
+        allow get, list: if isVerifiedGroupSpaceMember(groupId);
+        allow create: if isVerifiedUser() && isValidGroupSpaceExpenseCreate(incoming(), groupId, expenseId);
+        allow update: if isVerifiedUser() && isValidGroupSettlementDecision(existing(), incoming(), groupId);
+        allow delete: if false;
+      }
+
+      match /reversals/{originalExpenseId} {
+        allow get, list: if isVerifiedGroupSpaceMember(groupId);
+        allow create: if isVerifiedGroupSpaceMember(groupId)
+          && isValidId(originalExpenseId)
+          && !exists(/databases/$(database)/documents/group_spaces/$(groupId)/reversals/$(originalExpenseId))
+          && incoming().keys().hasAll(['groupId', 'originalExpenseId', 'reversalExpenseId', 'reversedByUid', 'createdAtMs'])
+          && incoming().keys().hasOnly(['groupId', 'originalExpenseId', 'reversalExpenseId', 'reversedByUid', 'createdAtMs'])
+          && incoming().groupId == groupId
+          && incoming().originalExpenseId == originalExpenseId
+          && isValidId(incoming().reversalExpenseId)
+          && incoming().reversedByUid == request.auth.uid
+          && incoming().createdAtMs is int && incoming().createdAtMs > 0
+          && existsAfter(/databases/$(database)/documents/group_spaces/$(groupId)/expenses/$(incoming().reversalExpenseId));
+        allow update, delete: if false;
+      }
+    }
+
+    // =========================================================================
+    // 10. APP VERSION CONTROL & MAINTENANCE CONFIG (/app_config/android)
+    // =========================================================================
+    // Read-only for signed-in verified users; updated exclusively via Firebase Console / Admin SDK.
+    match /app_config/{configId} {
+      allow get: if isVerifiedUser() && configId == 'android';
+      allow list, write: if false;
     }
 
     match /{document=**} {

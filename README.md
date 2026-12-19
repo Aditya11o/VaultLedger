@@ -6,32 +6,28 @@
 
 ## Key Features
 
-### 1. Encrypted Personal Expense Ledger & Recurring Bills
-- **AES-256-GCM End-to-End Encryption:** Merchant names, amounts, notes, payment methods, receipt line items, and recurring bills are encrypted locally before writing to Firestore.
-- **Full Expense Lifecycle:** Log, **Edit** (including changing the transaction date via Material 3 DatePicker), and delete expenses with real-time cloud sync.
-- **Instant Transaction Search:** Filter history live by merchant, note, category, payment method, date, or amount alongside category filter chips.
-- **Encrypted Recurring Bills:** Track rent, subscriptions, or daily commute (Daily, Weekly, Monthly, Yearly) with due-now highlights, pause/resume toggles, and 1-tap **Log Now**.
-- **On-Device ML Kit Receipt OCR:** Scan receipts offline via Camera or Android Photo Picker (zero broad storage permissions). Receipt image copies stay encrypted locally on-device.
+### 1. Encrypted Personal Finance: Income, Accounts, Budgets & Savings Goals
+- **AES-256-GCM End-to-End Encryption:** Expenses, income entries, accounts/wallets, savings goals, recurring bills, and manual contacts are encrypted locally before syncing to Cloud Firestore.
+- **Accounts & True Cashflow Tracking:** Track **Bank, Cash, Credit Card, UPI Wallet, and Savings** accounts alongside Salary, Freelance, Refund, and Dividend income to monitor real **Net Cashflow**, **Savings Rate %**, and live account balances.
+- **Per-Category Budgets & Custom Categories:** Set individual monthly caps per category and create custom categories with icons and colors.
+- **Savings Goals & Sinking Funds:** Track Emergency Fund, Vacation, or Gadget targets with target dates, required monthly contribution pacing, progress bars, and 1-tap `+ Contribute`.
+- **Full Expense Lifecycle & On-Device OCR:** Log, edit, search, filter, or scan receipts offline with ML Kit (zero broad storage permissions) plus recurring bills with due-now alerts.
 
-### 2. Group Bill Splits, UPI Payments & Net Friend Balances
-- **Equal & Custom/Unequal Splits:** Split expenses equally or assign exact custom amounts per participant with live total validation.
-- **Unified Net Balance per Friend:** Combines multiple open split bills per friend (e.g., *"Rahul owes you ₹185.00 across 4 bills"*) with one-tap **Settle All**, **Pay Net via UPI**, and **I've Paid All**.
-- **UPI 1-Tap Pay & Confirmation Nudges:** Friends who owe money can tap **Pay via UPI** (opens GPay, PhonePe, Paytm, etc. via `upi://pay` with exact pre-filled amount) and tap **I've Paid** to send a live confirmation nudge to the payer.
-- **Live & Background Reminders (Spark Free Compatible):** Real-time Firestore snapshot listeners trigger instant in-app reminders, backed by periodic **Android WorkManager** checks (every 6h / 12h / 24h) even when the app hasn't been opened—requiring zero Cloud Functions or FCM server infrastructure.
+### 2. Friends, Group Spaces, Debt Simplification & E2EE Chat
+- **Group Spaces & Smart Debt Simplification:** Create multi-friend groups (e.g., *Goa Trip*, *Flatmates*) with a shared expense timeline and a greedy minimum-transfer engine that minimizes total payments needed to settle up.
+- **Real-Time E2EE 1:1 Chat & Integrated Payments:** ECDH P-256 + AES-256-GCM encrypted messaging with inline Send Money, Request Payment, Split Expense, UPI Pay, quick emoji reactions, encrypted photo/receipt sharing (zero-permission Photo Picker), and a 60-digit **Safety Number** verification screen.
+- **Saved UPI ID Auto-Fill & Chat-to-Ledger Auto-Link:** Save your UPI ID once in your profile for instant Send/Request auto-fill, and log confirmed chat settlements into your personal Income or Expense ledger in one tap.
+- **Unified Net Balances & Splits:** Equal or custom/unequal splits with per-friend net balances, UPI deep-links, and confirmation nudges.
 
-### 3. Monthly Analytics & Statement Export (PDF / CSV / Text)
-- **Visual Insights:** Category distribution donut chart, daily spending velocity bar chart, month-over-month comparisons, daily average, and end-of-month projection.
-- **Auto-Detected Local Currency:** Automatically selects the local currency from device locale on first sign-in (e.g., **₹ INR** in India with a ₹25,000 default budget, plus USD, EUR, GBP, CAD, JPY).
-- **Zero-Permission Exports:** Generate and share multi-page **PDF Monthly Statements** (`PdfDocument`), RFC-4180 **CSV Spreadsheets** (Excel/Sheets ready), or **Plain Text Summaries** via `FileProvider`.
+### 3. Intelligence & Automation (Firebase AI Logic, CSV Import & Multi-Currency FX)
+- **Gemini AI Financial Coach & Smart NL Entry:** Powered by **Firebase AI Logic (`Firebase.ai`)** with App Check (no hardcoded API keys). Type natural-language entries like *"Spent 450 on Swiggy via UPI"* or *"Salary 85000 in HDFC Bank"* for structured auto-fill, and generate personalized monthly coaching insights.
+- **CSV Bank Statement Import:** Import `.csv` bank or card statements via Android Storage Access Framework (`OpenDocument`), preview parsed transactions, and bulk-import encrypted records into your ledger.
+- **Multi-Currency FX Conversion:** Convert foreign-currency expenses into your base ledger currency with `BigDecimal` precision and customizable exchange rates saved in DataStore.
 
-### 4. Friends Hub & Shared Lending Ledgers
-- **Registered User Discovery:** Find friends by display name, verified email ID (privacy-preserving SHA-256 lookup), or `@username`, plus private E2EE manual contacts and SMS invite links.
-- **Shared Lending Dashboards:** Create or join shared lend/borrow ledgers via invite codes (`VL-XXXXXX`) with running balances, entry reversals, member management, and settlement reminders.
-
-### 5. Vault Security & Access Controls
-- **Google Sign-In Only:** Powered by Jetpack `CredentialManager` and Firebase Auth (verified emails only).
-- **Biometric Vault Lock & TOTP 2FA:** Optional fingerprint/face auto-lock and 6-digit authenticator TOTP verification for sensitive actions (deletes, settlements, exports, key reveal, sign-out).
-- **Key Backup & Recovery:** Wrap and back up your 256-bit encryption key with a passphrase (PBKDF2) or export/import a 64-character hex recovery key.
+### 4. Daily Convenience, Widgets, Exports & Security
+- **Home Screen Widget & App Shortcuts:** Glanceable Android Home Screen Widget showing today's spend, monthly spend, and remaining budget with an inline privacy mask toggle (`•••`) plus 1-tap **+ Expense** and **Scan Receipt** launchers and long-press App Shortcuts.
+- **Live & Background Reminders (Spark Free + Optional Blaze FCM):** Live Firestore snapshot alerts and periodic **Android WorkManager** split reminders work on Firebase Spark Free; see [FCM Push Setup Guide](docs/FCM_PUSH_SETUP.md) for optional killed-app Cloud Functions push delivery.
+- **Zero-Permission Exports & Vault Security:** Multi-page PDF statements, RFC-4180 CSV exports, Google Sign-In (`CredentialManager`), Biometric Vault Lock, TOTP 2FA, and PBKDF2 passphrase key backup.
 
 ---
 
@@ -39,80 +35,20 @@
 
 | Layer | Technology |
 |---|---|
-| **Language & UI** | Kotlin, Jetpack Compose, Material Design 3, Adaptive Navigation (`NavigationBar` / `NavigationRail`) |
+| **Language & UI** | Kotlin, Jetpack Compose, Material Design 3, Adaptive Navigation (`NavigationBar` / `NavigationRail`), Android `AppWidgetProvider` |
 | **Architecture** | MVVM (`ViewModel` + `StateFlow` / `collectAsStateWithLifecycle`) + Repository Pattern |
-| **Backend (Spark Free)** | Firebase Authentication (Google Sign-In), Cloud Firestore (Offline Persistence + Real-Time Snapshots), Firebase App Check |
-| **Security & Crypto** | Android Keystore / AES-256-GCM (`VaultCryptoManager`), PBKDF2 key wrapping, `androidx.biometric`, RFC 6238 TOTP |
-| **On-Device ML & Export** | Google ML Kit Text Recognition (on-device OCR), `android.graphics.pdf.PdfDocument`, `FileProvider` |
+| **Backend & AI** | Firebase Auth (Google Sign-In), Cloud Firestore (Offline Persistence + Real-Time Snapshots), **Firebase AI Logic (`Firebase.ai`)**, Firebase App Check |
+| **Security & Crypto** | Android Keystore / AES-256-GCM (`VaultCryptoManager`), ECDH P-256 + HKDF (`ChatCryptoManager`), Safety Numbers, `androidx.biometric`, RFC 6238 TOTP |
+| **On-Device ML & I/O** | Google ML Kit Text Recognition (on-device OCR), `PickVisualMedia`, SAF `OpenDocument` CSV importer, `PdfDocument`, `FileProvider` |
 | **Background & Prefs** | AndroidX WorkManager (`SplitReminderWorker`), Jetpack DataStore Preferences |
-| **Testing** | JUnit 4, Kotlin Coroutines Test, Robolectric, WorkManager Testing |
-
----
-
-## Project Structure
-
-```text
-.
-├── README.md                          # Project overview & quickstart
-├── docs/
-│   ├── ARCHITECTURE.md                # MVVM architecture, sync engine, module map
-│   ├── FIREBASE_AND_SECURITY.md       # Firestore schema, zero-trust rules, E2EE crypto
-│   └── FEATURES_AND_USER_GUIDE.md     # End-to-end feature & user workflow guide
-├── firestore.rules                    # Zero-trust Firestore security rules
-├── firestore.indexes.json             # Composite Firestore indexes
-├── firestore.test.js                  # Security rules validation tests
-└── app/
-    ├── build.gradle.kts               # App module Gradle configuration (applicationId: com.vaultledger.app)
-    └── src/
-        ├── main/
-        │   ├── AndroidManifest.xml    # Minimal permissions + UPI queries + FileProvider
-        │   ├── res/xml/file_paths.xml # FileProvider cache paths (receipts/ and exports/)
-        │   └── java/com/example/
-        │       ├── MainActivity.kt    # App entry, adaptive scaffold, dialogs, FileProvider sharing
-        │       ├── ai/                # On-device ML Kit OCR receipt scanner & parser
-        │       ├── auth/              # Google Sign-In (CredentialManager) & AuthViewModel
-        │       ├── data/              # VaultRepository, RecurringBillsRepository, Analytics, Export
-        │       ├── firebase/          # ResilientSyncFlow, AppCheck, error diagnostics, network monitor
-        │       ├── friends/           # User discovery, friend requests, E2EE contacts, SMS invites
-        │       ├── notifications/     # Local notifications & WorkManager periodic split reminders
-        │       ├── security/          # VaultCryptoManager (AES-256-GCM), Biometric, TOTP, DataStore
-        │       ├── splits/            # Equal/Custom splits, FriendNetBalanceAggregator, UPI helper
-        │       └── ui/                # VaultViewModel, FriendsViewModel, screens/, components/, theme/
-        └── test/java/com/example/     # JVM unit & domain tests
-```
-
----
-
-## Getting Started
-
-### Prerequisites
-- **Android Studio** (Ladybug or newer) with JDK 11+
-- **Android SDK:** `minSdk = 24`, `compileSdk = 36`, `targetSdk = 36`
-- A **Firebase Spark (Free Plan)** project with **Authentication (Google Sign-In)** and **Cloud Firestore** enabled
-
-### 1. Firebase Configuration
-1. Register Android app package `com.vaultledger.app` in the Firebase Console.
-2. Add your debug and release **SHA-1** and **SHA-256** signing fingerprints in Firebase Project Settings so Google Sign-In (`CredentialManager`) succeeds.
-3. Download `google-services.json` and place it in `app/google-services.json`.
-4. Enable **Google** as a sign-in provider in **Firebase Console → Authentication → Sign-in method**.
-5. Publish `firestore.rules` in **Firestore Database → Rules** and create the composite indexes defined in `firestore.indexes.json`.
-
-### 2. Build & Run
-```bash
-# Build debug APK
-./gradlew :app:assembleDebug
-
-# Run pure JVM unit tests
-./gradlew :app:testDebugUnitTest --tests "com.example.data.VaultUpgradesPhase3Test" \
-  --tests "com.example.data.LedgerFormattingTest" \
-  --tests "com.example.splits.CustomSplitAndUpiTest" \
-  --tests "com.example.splits.SplitExpenseAndEmailSearchTest"
-```
+| **Testing** | JUnit 4, Kotlin Coroutines Test, Robolectric |
 
 ---
 
 ## Documentation Index
 
 - **[Architecture & Module Reference](docs/ARCHITECTURE.md)** — MVVM state management, real-time Firestore sync engine, pagination, and background workers.
-- **[Firebase Schema & Security Model](docs/FIREBASE_AND_SECURITY.md)** — Complete Firestore collection layout, zero-trust rules, E2EE AES-256-GCM cryptography, and Play Policy compliance.
-- **[Features & User Guide](docs/FEATURES_AND_USER_GUIDE.md)** — Walkthrough of Overview, Analytics, Friends & Splits, and Vault Security screens.
+- **[E2EE Chat & Payments Architecture](docs/CHAT_ARCHITECTURE.md)** — ECDH P-256 key agreement, AES-256-GCM message/photo encryption, Safety Numbers, and payment cards.
+- **[Firebase Schema & Security Model](docs/FIREBASE_AND_SECURITY.md)** — Complete Firestore collection layout, zero-trust rules, E2EE cryptography, and Play Policy compliance.
+- **[Optional Blaze Push Notifications (FCM)](docs/FCM_PUSH_SETUP.md)** — Spark Free live/WorkManager notifications vs optional Blaze Cloud Functions v2 FCM deployment guide.
+- **[Features & User Guide](docs/FEATURES_AND_USER_GUIDE.md)** — Walkthrough of Overview, Analytics, Friends & Groups, Chat, and Vault Security screens.

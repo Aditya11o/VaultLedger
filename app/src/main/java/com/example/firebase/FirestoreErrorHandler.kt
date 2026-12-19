@@ -127,7 +127,7 @@ object FirestoreErrorHandler {
                     authState == SyncAuthState.SIGNED_OUT || authState == SyncAuthState.UID_MISMATCH ->
                         "Sign-in session could not be verified while syncing $targetLabel. Tap Retry or sign in again."
                     appCheckAvailable == false ->
-                        "App verification (App Check) failed while syncing $targetLabel. Tap Retry to reconnect."
+                        "App verification failed while syncing $targetLabel. Tap Retry to reconnect."
                     else ->
                         "Access denied while syncing $targetLabel. Tap Retry or verify vault permissions."
                 }
@@ -149,7 +149,7 @@ object FirestoreErrorHandler {
             FirebaseFirestoreException.Code.FAILED_PRECONDITION -> {
                 val msg = firestoreException.message.orEmpty()
                 if (msg.contains("index", ignoreCase = true)) {
-                    "Cloud sync requires a Firestore index for $targetLabel."
+                    "Cloud sync is still configuring for $targetLabel. Please try again shortly."
                 } else {
                     "This ledger cannot be updated in its current state."
                 }

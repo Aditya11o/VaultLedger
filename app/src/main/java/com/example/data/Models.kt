@@ -50,6 +50,9 @@ data class ExpenseItem(
     val amountCents: Long = 0L,
     val note: String = "",
     val paymentMethod: String = "Card",
+    val accountId: String = "",
+    val originalCurrencyCode: String = "",
+    val originalAmountCents: Long = 0L,
     val receiptItems: List<String> = emptyList(),
     val receiptScanned: Boolean = false,
     val encryptedOnCloud: Boolean = true,
@@ -168,6 +171,15 @@ data class MonthlyAnalyticsSummary(
     val projectedMonthCents: Long,
     val categoryBreakdown: List<CategoryAnalytics>,
     val dailySeries: List<DailySpendPoint>
+)
+
+data class MonthlyTrendPoint(
+    val monthKey: String,
+    val shortLabel: String,
+    val incomeCents: Long,
+    val expenseCents: Long,
+    val netSavingsCents: Long,
+    val savingsRatePct: Int?
 )
 
 data class ScannedReceiptResult(
@@ -359,6 +371,13 @@ object LedgerFormatting {
             cents < 0L -> "-$absFormatted"
             else -> absFormatted
         }
+    }
+
+    fun formatEditableAmount(cents: Long, currencyCode: String = "USD"): String {
+        val digits = fractionDigitsFor(currencyCode)
+        return BigDecimal.valueOf(cents, digits)
+            .stripTrailingZeros()
+            .toPlainString()
     }
 
     fun monthKeyFromMillis(millis: Long): String {

@@ -114,9 +114,9 @@ object ReceiptOcrParser {
 
         val notes = buildString {
             if (lineItems.isNotEmpty()) {
-                append("On-device OCR (${lineItems.size} item${if (lineItems.size == 1) "" else "s"} detected)")
+                append("Scanned receipt (${lineItems.size} item${if (lineItems.size == 1) "" else "s"} detected)")
             } else {
-                append("Scanned on-device via ML Kit OCR")
+                append("Scanned receipt on your device")
             }
         }
 

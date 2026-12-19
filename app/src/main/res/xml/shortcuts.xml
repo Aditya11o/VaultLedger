@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="quick_add_expense"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_add_expense_short"
+        android:shortcutLongLabel="@string/shortcut_add_expense_long">
+        <intent
+            android:action="com.vaultledger.app.ACTION_QUICK_add_expense"
+            android:targetPackage="com.vaultledger.app"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="extra_vault_quick_action" android:value="add_expense" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="quick_scan_receipt"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_scan_receipt_short"
+        android:shortcutLongLabel="@string/shortcut_scan_receipt_long">
+        <intent
+            android:action="com.vaultledger.app.ACTION_QUICK_scan_receipt"
+            android:targetPackage="com.vaultledger.app"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="extra_vault_quick_action" android:value="scan_receipt" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="quick_log_income"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_log_income_short"
+        android:shortcutLongLabel="@string/shortcut_log_income_long">
+        <intent
+            android:action="com.vaultledger.app.ACTION_QUICK_log_income"
+            android:targetPackage="com.vaultledger.app"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="extra_vault_quick_action" android:value="log_income" />
+        </intent>
+    </shortcut>
+</shortcuts>
