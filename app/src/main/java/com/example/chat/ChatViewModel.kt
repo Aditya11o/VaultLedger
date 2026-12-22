@@ -129,7 +129,8 @@ class ChatViewModel(
     private val sharedKeyRevisionFlow: StateFlow<Int>? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val enableBackgroundHeartbeats: Boolean = true,
-    private val chatMediaStore: ChatMediaDataSource = NoOpChatMediaStore
+    private val chatMediaStore: ChatMediaDataSource = NoOpChatMediaStore,
+    private val remoteGateBlockedFlow: StateFlow<Boolean> = MutableStateFlow(false)
 ) : ViewModel() {
 
     private val _hubState = MutableStateFlow(ChatHubUiState(uid = uid))
@@ -147,6 +148,7 @@ class ChatViewModel(
     private var myIdentity: ChatIdentityKeyMaterial? = null
     private var myIdentityCreatedAtMs: Long = 0L
 
+    private var bootstrapJob: Job? = null
     private var conversationsJob: Job? = null
     private var presenceHeartbeatJob: Job? = null
     private var activeMessagesJob: Job? = null
@@ -158,13 +160,45 @@ class ChatViewModel(
     private val peerPresenceJobs = LinkedHashMap<String, Job>()
 
     private var isStoppedForSignOut = false
+    private var isPausedByRemoteGate = remoteGateBlockedFlow.value
+    private var hasStartedInitialBootstrap = false
 
     init {
         if (uid.isNotBlank()) {
             observeLocalPreferences()
             observeVaultKeyRevision()
-            bootstrapChatIdentityAndSync()
+            observeRemoteGate()
         }
+    }
+
+    private fun observeRemoteGate() {
+        viewModelScope.launch {
+            remoteGateBlockedFlow.collect { blocked ->
+                isPausedByRemoteGate = blocked
+                if (blocked) {
+                    pauseSyncForRemoteGate()
+                } else if (!isStoppedForSignOut && (!hasStartedInitialBootstrap || conversationsJob?.isActive != true)) {
+                    hasStartedInitialBootstrap = true
+                    bootstrapChatIdentityAndSync()
+                }
+            }
+        }
+    }
+
+    /**
+     * Pauses chat Firestore listeners and presence heartbeats during MAINTENANCE / FORCE_UPDATE
+     * without sending presence writes or clearing local E2EE caches.
+     */
+    private fun pauseSyncForRemoteGate() {
+        bootstrapJob?.cancel()
+        conversationsJob?.cancel()
+        presenceHeartbeatJob?.cancel()
+        activeMessagesJob?.cancel()
+        activeParticipantsJob?.cancel()
+        activePeerProfileJob?.cancel()
+        typingIdleClearJob?.cancel()
+        peerPresenceJobs.values.forEach { it.cancel() }
+        peerPresenceJobs.clear()
     }
 
     private fun observeLocalPreferences() {
@@ -207,15 +241,19 @@ class ChatViewModel(
                 if (rev != lastRev) {
                     lastRev = rev
                     // Vault DEK recovered/updated -> re-attempt identity restore or backup re-wrap
-                    bootstrapChatIdentityAndSync()
+                    if (!isStoppedForSignOut && !isPausedByRemoteGate) {
+                        bootstrapChatIdentityAndSync()
+                    }
                 }
             }
         }
     }
 
     private fun bootstrapChatIdentityAndSync() {
-        viewModelScope.launch {
-            if (isStoppedForSignOut) return@launch
+        if (isStoppedForSignOut || isPausedByRemoteGate) return
+        bootstrapJob?.cancel()
+        bootstrapJob = viewModelScope.launch {
+            if (isStoppedForSignOut || isPausedByRemoteGate) return@launch
             val cloudBackupResult = chatRepository.fetchIdentityBackup(uid).getOrNull()
             val cloudBackup = cloudBackupResult?.first
             myIdentityCreatedAtMs = cloudBackupResult?.second ?: 0L
@@ -297,8 +335,9 @@ class ChatViewModel(
     private fun startPresenceHeartbeat() {
         presenceHeartbeatJob?.cancel()
         presenceHeartbeatJob = viewModelScope.launch {
-            while (!isStoppedForSignOut) {
+            while (!isStoppedForSignOut && !isPausedByRemoteGate) {
                 delay(PRESENCE_HEARTBEAT_MS)
+                if (isPausedByRemoteGate || isStoppedForSignOut) break
                 publishPresenceNow(isOnline = true)
                 // Re-evaluate peer stale cutoffs locally
                 rebuildConversationSummaries()
@@ -308,6 +347,7 @@ class ChatViewModel(
     }
 
     private suspend fun publishPresenceNow(isOnline: Boolean) {
+        if (isPausedByRemoteGate || (isOnline && isStoppedForSignOut)) return
         val identity = myIdentity ?: return
         val now = clock()
         val hub = _hubState.value
@@ -1393,6 +1433,7 @@ class ChatViewModel(
         viewModelScope.launch {
             runCatching { publishPresenceNow(isOnline = false) }
         }
+        bootstrapJob?.cancel()
         conversationsJob?.cancel()
         presenceHeartbeatJob?.cancel()
         activeMessagesJob?.cancel()
@@ -1674,7 +1715,8 @@ class ChatViewModel(
         private val uid: String,
         private val displayName: String,
         private val vaultCryptoManager: VaultCryptoManager,
-        private val sharedKeyRevisionFlow: StateFlow<Int>
+        private val sharedKeyRevisionFlow: StateFlow<Int>,
+        private val remoteGateBlockedFlow: StateFlow<Boolean> = MutableStateFlow(false)
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1692,7 +1734,8 @@ class ChatViewModel(
                 notificationSink = BudgetAlertNotifier(appCtx),
                 prefsStore = LocalPreferencesStore(appCtx),
                 sharedKeyRevisionFlow = sharedKeyRevisionFlow,
-                chatMediaStore = FirebaseChatMediaStore()
+                chatMediaStore = FirebaseChatMediaStore(),
+                remoteGateBlockedFlow = remoteGateBlockedFlow
             ) as T
         }
     }

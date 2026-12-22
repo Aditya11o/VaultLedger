@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.BudgetAlert
 import com.example.data.BudgetAlertSeverity
 import com.example.security.TotpManager
+import com.example.security.TotpSecretStatus
 import com.example.ui.SensitiveAction
 import com.example.ui.animation.EmptyStateAnimation
 import com.example.ui.animation.LoadingAnimation
@@ -1070,10 +1071,23 @@ fun TwoFactorChallengeDialog(
 ) {
     var code by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
-    var liveCode by remember { mutableStateOf(totpManager.currentCode(uid)) }
+    val secretStatus = remember(uid) { totpManager.getSecretStatus(uid) }
+    val isSecretUnlocked = secretStatus is TotpSecretStatus.Unlocked
+    val lockedMessage = when (secretStatus) {
+        is TotpSecretStatus.KeyLocked -> secretStatus.reason
+        is TotpSecretStatus.InvalidData -> secretStatus.reason
+        is TotpSecretStatus.Error -> secretStatus.reason
+        TotpSecretStatus.NotProvisioned ->
+            "No Two-Factor authenticator key was found on this device. Existing protection remains active."
+        is TotpSecretStatus.Unlocked -> null
+    }
+    var liveCode by remember(uid, isSecretUnlocked) {
+        mutableStateOf(if (isSecretUnlocked) totpManager.currentCode(uid) else "")
+    }
     var secondsLeft by remember { mutableIntStateOf(totpManager.secondsRemaining()) }
 
-    LaunchedEffect(uid) {
+    LaunchedEffect(uid, isSecretUnlocked) {
+        if (!isSecretUnlocked) return@LaunchedEffect
         while (true) {
             liveCode = totpManager.currentCode(uid)
             secondsLeft = totpManager.secondsRemaining()
@@ -1136,63 +1150,80 @@ fun TwoFactorChallengeDialog(
                     )
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                if (lockedMessage != null) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Shield,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "Code: ${liveCode.chunked(3).joinToString(" ")}",
-                                    fontFamily = MonoFontFamily,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${secondsLeft}s",
-                                fontFamily = MonoFontFamily,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { (secondsLeft / 30f).coerceIn(0f, 1f) },
+                        Text(
+                            text = lockedMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                            strokeCap = StrokeCap.Round
+                                .padding(12.dp)
                         )
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Shield,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Code: ${liveCode.chunked(3).joinToString(" ")}",
+                                        fontFamily = MonoFontFamily,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${secondsLeft}s",
+                                    fontFamily = MonoFontFamily,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { (secondsLeft / 30f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                strokeCap = StrokeCap.Round
+                            )
+                        }
                     }
                 }
 
@@ -1225,7 +1256,7 @@ fun TwoFactorChallengeDialog(
                         localError = "Incorrect code. Please check the 6-digit code and try again."
                     }
                 },
-                enabled = code.length == 6,
+                enabled = isSecretUnlocked && code.length == 6,
                 minHeight = 44.dp,
                 modifier = Modifier.testTag("totp_challenge_confirm_button")
             )

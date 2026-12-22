@@ -707,4 +707,65 @@ class FriendsViewModelRobolectricTest {
             assertEquals(1, contacts.activeSubscriptions)
             assertEquals(VaultSyncPhase.ONLINE, vm.uiState.value.syncStatus.phase)
         }
+
+    @Test
+    fun `friends sync stays paused while remote gate is blocked and resumes cleanly without duplicates`() =
+        runTest(testDispatcher) {
+            val contacts = FakeContactSource()
+            val requests = FakeRequestSource(contacts)
+            val discovery = FakeDiscoverySource()
+            val network = FakeNetworkObserver(true)
+            val keyRev = MutableStateFlow(0)
+            val gateBlocked = MutableStateFlow(true)
+
+            val vm = FriendsViewModel(
+                uid = "uid_me",
+                displayName = "Aarav Me",
+                discoveryDataSource = discovery,
+                requestDataSource = requests,
+                contactDataSource = contacts,
+                networkMonitor = network,
+                sharedKeyRevisionFlow = keyRev,
+                searchDebounceMs = 0L,
+                remoteGateBlockedFlow = gateBlocked
+            )
+            advanceUntilIdle()
+
+            assertEquals(0, discovery.activeSubscriptions)
+            assertEquals(0, requests.activeSubscriptions)
+            assertEquals(0, contacts.activeSubscriptions)
+
+            vm.retrySync()
+            vm.onAppForegrounded()
+            advanceUntilIdle()
+
+            assertEquals(0, discovery.activeSubscriptions)
+
+            // Unblock -> starts exactly one subscription per stream
+            gateBlocked.value = false
+            advanceUntilIdle()
+
+            assertEquals(1, discovery.activeSubscriptions)
+            assertEquals(1, requests.activeSubscriptions)
+            assertEquals(1, contacts.activeSubscriptions)
+
+            // Repeated false emission does not duplicate listeners
+            gateBlocked.value = false
+            advanceUntilIdle()
+            assertEquals(1, discovery.activeSubscriptions)
+
+            // Block again -> cleanly detaches listeners
+            gateBlocked.value = true
+            advanceUntilIdle()
+            assertEquals(0, discovery.activeSubscriptions)
+            assertEquals(0, requests.activeSubscriptions)
+            assertEquals(0, contacts.activeSubscriptions)
+
+            // Unblock again -> resumes cleanly once
+            gateBlocked.value = false
+            advanceUntilIdle()
+            assertEquals(1, discovery.activeSubscriptions)
+            assertEquals(1, requests.activeSubscriptions)
+            assertEquals(1, contacts.activeSubscriptions)
+        }
 }

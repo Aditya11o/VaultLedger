@@ -381,7 +381,7 @@ class SyncEngineTest {
         assertTrue(appCheckReport.context.uidMatchesExpected)
         assertEquals(false, appCheckReport.context.appCheckAvailable)
         assertEquals("users/{uid}/expenses?monthKey={yyyy-MM}", appCheckReport.context.sanitizedPath)
-        assertTrue(appCheckReport.userMessage.contains("App Check", ignoreCase = true))
+        assertTrue(appCheckReport.userMessage.contains("App verification", ignoreCase = true))
         assertTrue(appCheckReport.userMessage.contains("expenses", ignoreCase = true))
 
         // 3. Authenticated + App Check valid -> collection-specific Firestore rules error

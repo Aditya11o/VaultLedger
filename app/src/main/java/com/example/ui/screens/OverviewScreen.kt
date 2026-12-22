@@ -745,7 +745,8 @@ fun OverviewScreen(
                                     onDismissDraft = {
                                         onDismissNlDraft()
                                         aiEntryExpanded = false
-                                    }
+                                    },
+                                    isAiAvailable = state.isCloudAiAvailable
                                 )
                             }
                         }
@@ -973,7 +974,8 @@ fun OverviewScreen(
                                 customFxRates = state.customFxRates,
                                 onParseText = onParseNlEntry,
                                 onConfirmDraft = onConfirmNlDraft,
-                                onDismissDraft = onDismissNlDraft
+                                onDismissDraft = onDismissNlDraft,
+                                isAiAvailable = state.isCloudAiAvailable
                             )
                         }
 

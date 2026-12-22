@@ -13,6 +13,33 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
+/**
+ * Central reversible switch for Firebase Cloud AI features (AI Smart Entry,
+ * AI Financial Coach, and proactive budget-alert AI checks).
+ *
+ * Flip [IS_CLOUD_AI_AVAILABLE] back to `true` once Firebase App Check release
+ * attestation succeeds cleanly. On-device ML Kit OCR is unaffected.
+ */
+object VaultAiFeatureConfig {
+    const val IS_CLOUD_AI_AVAILABLE: Boolean = false
+
+    const val TEMPORARILY_UNAVAILABLE_MESSAGE: String =
+        "AI features are temporarily unavailable. Manual entry and analytics remain available."
+
+    internal fun sanitizeCloudAiError(rawMessage: String?, fallback: String): String {
+        if (rawMessage.isNullOrBlank()) return fallback
+        return if (
+            rawMessage.contains("App Check", ignoreCase = true) ||
+            rawMessage.contains("attestation", ignoreCase = true) ||
+            rawMessage.contains("token is invalid", ignoreCase = true)
+        ) {
+            TEMPORARILY_UNAVAILABLE_MESSAGE
+        } else {
+            fallback
+        }
+    }
+}
+
 data class NaturalLanguageEntryDraft(
     val entryKind: String, // "EXPENSE" or "INCOME"
     val titleOrMerchant: String,

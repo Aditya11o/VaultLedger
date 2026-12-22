@@ -2,7 +2,12 @@ package com.example.ui
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.AiFinancialCoachReport
+import com.example.ai.FinancialCoachSnapshot
+import com.example.ai.NaturalLanguageEntryDraft
 import com.example.ai.ReceiptScannerService
+import com.example.ai.VaultAiAdvisor
+import com.example.ai.VaultAiFeatureConfig
 import com.example.data.DefaultCategories
 import com.example.data.ExpenseItem
 import com.example.data.ExpensePageCursor
@@ -436,6 +441,112 @@ class VaultViewModelSyncRobolectricTest {
         assertEquals("LIST shared_ledgers", status.failedOperation)
         assertEquals("PERMISSION_DENIED", status.diagnosticCode)
         assertTrue(status.errorMessage?.contains("shared ledgers", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun `disabled cloud AI blocks manual and automatic calls without leaving loading stuck or leaking App Check`() = runTest(testDispatcher) {
+        val repo = FakeVaultSyncDataSource()
+        val network = FakeNetworkObserver(initialOnline = true)
+        val advisor = RecordingVaultAiAdvisor()
+        val vm = VaultViewModel(
+            uid = "user_ai_off",
+            displayName = "Alice",
+            email = "alice@example.com",
+            repository = repo,
+            cryptoManager = VaultCryptoManager(context),
+            totpManager = TotpManager(context),
+            receiptScanner = ReceiptScannerService(context),
+            notifier = BudgetAlertNotifier(context),
+            prefsStore = LocalPreferencesStore(context),
+            networkMonitor = network,
+            aiAdvisor = advisor,
+            isCloudAiEnabled = false
+        )
+
+        assertFalse(vm.uiState.value.isCloudAiAvailable)
+
+        vm.parseNaturalLanguageEntry("Spent 450 on coffee")
+        advanceUntilIdle()
+        assertEquals(0, advisor.parseCalls)
+        assertFalse(vm.uiState.value.isParsingNlEntry)
+        assertEquals(VaultAiFeatureConfig.TEMPORARILY_UNAVAILABLE_MESSAGE, vm.uiState.value.nlEntryError)
+        assertFalse(vm.uiState.value.nlEntryError.orEmpty().contains("App Check", ignoreCase = true))
+
+        vm.analyzeFinancesWithAi(isAutomatic = false)
+        advanceUntilIdle()
+        assertEquals(0, advisor.coachCalls)
+        assertFalse(vm.uiState.value.isLoadingAiCoach)
+        assertEquals(VaultAiFeatureConfig.TEMPORARILY_UNAVAILABLE_MESSAGE, vm.uiState.value.aiCoachError)
+
+        // Automatic proactive checks fail silently with zero UI error and zero AI calls
+        vm.analyzeFinancesWithAi(isAutomatic = true)
+        advanceUntilIdle()
+        assertEquals(0, advisor.coachCalls)
+        assertFalse(vm.uiState.value.isLoadingAiCoach)
+        assertNull(vm.uiState.value.aiCoachError)
+    }
+
+    @Test
+    fun `enabled cloud AI sanitizes App Check failures without exposing raw SDK error`() = runTest(testDispatcher) {
+        val repo = FakeVaultSyncDataSource()
+        val network = FakeNetworkObserver(initialOnline = true)
+        val advisor = RecordingVaultAiAdvisor(
+            failWith = IllegalStateException("Firebase App Check token is invalid.")
+        )
+        val vm = VaultViewModel(
+            uid = "user_ai_err",
+            displayName = "Alice",
+            email = "alice@example.com",
+            repository = repo,
+            cryptoManager = VaultCryptoManager(context),
+            totpManager = TotpManager(context),
+            receiptScanner = ReceiptScannerService(context),
+            notifier = BudgetAlertNotifier(context),
+            prefsStore = LocalPreferencesStore(context),
+            networkMonitor = network,
+            aiAdvisor = advisor,
+            isCloudAiEnabled = true
+        )
+
+        assertTrue(vm.uiState.value.isCloudAiAvailable)
+
+        vm.parseNaturalLanguageEntry("Spent 200 on tea")
+        advanceUntilIdle()
+        assertEquals(1, advisor.parseCalls)
+        assertFalse(vm.uiState.value.isParsingNlEntry)
+        assertEquals(VaultAiFeatureConfig.TEMPORARILY_UNAVAILABLE_MESSAGE, vm.uiState.value.nlEntryError)
+
+        vm.analyzeFinancesWithAi(isAutomatic = false)
+        advanceUntilIdle()
+        assertEquals(1, advisor.coachCalls)
+        assertFalse(vm.uiState.value.isLoadingAiCoach)
+        assertEquals(VaultAiFeatureConfig.TEMPORARILY_UNAVAILABLE_MESSAGE, vm.uiState.value.aiCoachError)
+    }
+}
+
+private class RecordingVaultAiAdvisor(
+    private val failWith: Throwable? = null
+) : VaultAiAdvisor {
+    var parseCalls: Int = 0
+    var coachCalls: Int = 0
+
+    override suspend fun parseNaturalLanguageEntry(
+        userText: String,
+        homeCurrencyCode: String,
+        categoryNames: List<String>,
+        accountNames: List<String>
+    ): Result<NaturalLanguageEntryDraft> {
+        parseCalls += 1
+        return failWith?.let { Result.failure(it) }
+            ?: Result.failure(IllegalStateException("Unexpected call"))
+    }
+
+    override suspend fun generateFinancialInsights(
+        snapshot: FinancialCoachSnapshot
+    ): Result<AiFinancialCoachReport> {
+        coachCalls += 1
+        return failWith?.let { Result.failure(it) }
+            ?: Result.failure(IllegalStateException("Unexpected call"))
     }
 }
 

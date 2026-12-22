@@ -125,7 +125,8 @@ class FriendsViewModel(
         )
     },
     private val email: String = "",
-    private val resumeFirestoreNetwork: () -> Unit = {}
+    private val resumeFirestoreNetwork: () -> Unit = {},
+    private val remoteGateBlockedFlow: StateFlow<Boolean> = MutableStateFlow(false)
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -141,10 +142,27 @@ class FriendsViewModel(
     private var isNetworkOnline: Boolean = networkMonitor.isCurrentlyOnline()
     private var syncJob: Job? = null
     private var searchJob: Job? = null
+    private var isPausedByRemoteGate: Boolean = remoteGateBlockedFlow.value
+    private var hasStartedInitialSync: Boolean = false
 
     init {
         observeNetworkConnectivity()
-        startSyncListeners(isManualRetry = false)
+        observeRemoteGate()
+    }
+
+    private fun observeRemoteGate() {
+        viewModelScope.launch {
+            remoteGateBlockedFlow.collect { blocked ->
+                isPausedByRemoteGate = blocked
+                if (blocked) {
+                    syncJob?.cancel()
+                    searchJob?.cancel()
+                } else if (!hasStartedInitialSync || syncJob?.isActive != true) {
+                    hasStartedInitialSync = true
+                    startSyncListeners(isManualRetry = false)
+                }
+            }
+        }
     }
 
     fun selectSection(section: FriendsHubSection) {
@@ -903,6 +921,7 @@ class FriendsViewModel(
     }
 
     fun retrySync() {
+        if (isPausedByRemoteGate) return
         resumeFirestoreNetwork()
         startSyncListeners(isManualRetry = true)
     }
@@ -913,6 +932,7 @@ class FriendsViewModel(
             isNetworkOnline = onlineNow
             recomputeSyncStatus()
         }
+        if (isPausedByRemoteGate) return
         if (onlineNow) {
             resumeFirestoreNetwork()
         }
@@ -980,7 +1000,7 @@ class FriendsViewModel(
             networkMonitor.isOnlineFlow.collect { online ->
                 isNetworkOnline = online
                 recomputeSyncStatus()
-                if (online && !wasOnline) {
+                if (online && !wasOnline && !isPausedByRemoteGate) {
                     val hasFailedOrStale = streamStates.values.any {
                         it is StreamSyncState.Error || it is StreamSyncState.Retrying
                     }
@@ -994,6 +1014,7 @@ class FriendsViewModel(
     }
 
     private fun startSyncListeners(isManualRetry: Boolean = false) {
+        if (isPausedByRemoteGate) return
         // Single-generation cancellable syncJob prevents duplicate listeners across retries/reconnects
         syncJob?.cancel()
         streamStates.clear()
@@ -1143,7 +1164,8 @@ class FriendsViewModel(
         private val uid: String,
         private val displayName: String,
         private val sharedKeyRevisionFlow: StateFlow<Int>,
-        private val email: String = ""
+        private val email: String = "",
+        private val remoteGateBlockedFlow: StateFlow<Boolean> = MutableStateFlow(false)
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1171,7 +1193,8 @@ class FriendsViewModel(
                 email = email,
                 resumeFirestoreNetwork = {
                     runCatching { FirestoreProvider.getInstance(appCtx).enableNetwork() }
-                }
+                },
+                remoteGateBlockedFlow = remoteGateBlockedFlow
             ) as T
         }
     }

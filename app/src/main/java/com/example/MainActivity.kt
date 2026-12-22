@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -282,45 +283,77 @@ private fun VaultLedgerRoot(
                             email = session.email
                         )
                     )
-                    val friendsVm: FriendsViewModel = viewModel(
-                        key = "friends_$sessionScopeKey",
-                        factory = FriendsViewModel.Factory(
-                            context = context.applicationContext,
-                            uid = session.uid,
-                            displayName = session.displayName.ifBlank { "Vault Member" },
-                            sharedKeyRevisionFlow = vm.keyRevisionState,
-                            email = session.email
-                        )
-                    )
-                    val chatVm: ChatViewModel = viewModel(
-                        key = "chat_$sessionScopeKey",
-                        factory = ChatViewModel.Factory(
-                            context = context.applicationContext,
-                            uid = session.uid,
-                            displayName = session.displayName.ifBlank { "Vault Member" },
-                            vaultCryptoManager = vm.cryptoManager,
-                            sharedKeyRevisionFlow = vm.keyRevisionState
-                        )
-                    )
-                    AuthenticatedVaultShell(
-                        activity = activity,
-                        viewModel = vm,
-                        friendsViewModel = friendsVm,
-                        chatViewModel = chatVm,
-                        openSplitsSignal = openSplitsSignal,
-                        openChatFriendUid = openChatFriendUid,
-                        pendingQuickAction = pendingQuickAction,
-                        onConsumeOpenChatFriendUid = onConsumeOpenChatFriendUid,
-                        onConsumeQuickAction = onConsumeQuickAction,
-                        onSignedOut = {
-                            vm.consumeSignOutAndStopSync()
-                            friendsVm.stopSyncForSignOut()
-                            chatVm.stopSyncForSignOut()
-                            WorkManagerSplitReminderScheduler(context.applicationContext)
-                                .cancelPeriodicReminders()
-                            authViewModel.signOut("Signed out cleanly.")
+                    val vaultState by vm.uiState.collectAsStateWithLifecycle()
+                    val remoteConfig = vaultState.appReleaseConfig
+                    if (!vaultState.remoteConfigChecked) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
                         }
-                    )
+                    } else if (remoteConfig != null && vaultState.appUpdateStatus == com.example.version.AppUpdateStatus.MAINTENANCE) {
+                        com.example.ui.components.MaintenanceLockScreen(
+                            config = remoteConfig,
+                            isChecking = vaultState.isCheckingForUpdate,
+                            onRetryCheck = { vm.checkForAppUpdate() }
+                        )
+                    } else if (remoteConfig != null && vaultState.appUpdateStatus == com.example.version.AppUpdateStatus.FORCE_UPDATE) {
+                        com.example.ui.components.ForceUpdateScreen(
+                            currentVersionName = com.example.BuildConfig.VERSION_NAME,
+                            currentVersionCode = com.example.BuildConfig.VERSION_CODE,
+                            config = remoteConfig,
+                            isChecking = vaultState.isCheckingForUpdate,
+                            onOpenUpdateUrl = {
+                                com.example.version.AppReleaseNotesCatalog.launchUpdateUrl(context, remoteConfig.updateUrl)
+                            },
+                            onRetryCheck = { vm.checkForAppUpdate() }
+                        )
+                    } else {
+                        val friendsVm: FriendsViewModel = viewModel(
+                            key = "friends_$sessionScopeKey",
+                            factory = FriendsViewModel.Factory(
+                                context = context.applicationContext,
+                                uid = session.uid,
+                                displayName = session.displayName.ifBlank { "Vault Member" },
+                                sharedKeyRevisionFlow = vm.keyRevisionState,
+                                email = session.email,
+                                remoteGateBlockedFlow = vm.remoteGateBlockedState
+                            )
+                        )
+                        val chatVm: ChatViewModel = viewModel(
+                            key = "chat_$sessionScopeKey",
+                            factory = ChatViewModel.Factory(
+                                context = context.applicationContext,
+                                uid = session.uid,
+                                displayName = session.displayName.ifBlank { "Vault Member" },
+                                vaultCryptoManager = vm.cryptoManager,
+                                sharedKeyRevisionFlow = vm.keyRevisionState,
+                                remoteGateBlockedFlow = vm.remoteGateBlockedState
+                            )
+                        )
+                        AuthenticatedVaultShell(
+                            activity = activity,
+                            viewModel = vm,
+                            friendsViewModel = friendsVm,
+                            chatViewModel = chatVm,
+                            openSplitsSignal = openSplitsSignal,
+                            openChatFriendUid = openChatFriendUid,
+                            pendingQuickAction = pendingQuickAction,
+                            onConsumeOpenChatFriendUid = onConsumeOpenChatFriendUid,
+                            onConsumeQuickAction = onConsumeQuickAction,
+                            onSignedOut = {
+                                vm.consumeSignOutAndStopSync()
+                                friendsVm.stopSyncForSignOut()
+                                chatVm.stopSyncForSignOut()
+                                WorkManagerSplitReminderScheduler(context.applicationContext)
+                                    .cancelPeriodicReminders()
+                                authViewModel.signOut("Signed out cleanly.")
+                            }
+                        )
+                    }
                 }
             }
         }

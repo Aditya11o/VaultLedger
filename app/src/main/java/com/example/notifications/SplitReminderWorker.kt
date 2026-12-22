@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.example.BuildConfig
 import com.example.firebase.FirestoreProvider
 import com.example.firebase.SyncErrorClassifier
 import com.example.firebase.SyncFailureKind
@@ -12,6 +13,8 @@ import com.example.firebase.ensureAuthAndAppCheckReady
 import com.example.security.LocalPreferencesStore
 import com.example.splits.SharedExpenseSplit
 import com.example.splits.toSharedExpenseSplit
+import com.example.version.AppVersionEvaluator
+import com.example.version.FirestoreAppConfigRepository
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
@@ -159,6 +162,17 @@ class SplitReminderWorker(
             }
 
             val db = FirestoreProvider.getInstance(applicationContext)
+            // Respect remote MAINTENANCE / FORCE_UPDATE gates without cancelling periodic work.
+            // Missing or unreadable config fails open to normal reminder execution.
+            val remoteConfig = runCatching {
+                FirestoreAppConfigRepository(db).fetchAndroidConfigOnce().getOrNull()
+            }.getOrNull()
+            val remoteStatus = AppVersionEvaluator.evaluate(BuildConfig.VERSION_CODE, remoteConfig)
+            if (remoteStatus.blocksBackgroundActivity) {
+                Log.i(TAG, "Skipping split reminder check: app status=$remoteStatus")
+                return Result.success()
+            }
+
             val snaps = db.collection("shared_expenses")
                 .whereArrayContains("participantUids", uid)
                 .get()

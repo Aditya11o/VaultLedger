@@ -193,4 +193,119 @@ class VaultCryptoManagerTest {
         assertTrue(targetManager.importRecoveryKeyHex(uid, spacedHex))
         assertEquals(payload, targetManager.decryptExpense(uid, ciphertext))
     }
+
+    @Test
+    fun `new passphrase backup uses versioned kdf2 envelope with 600000 iterations`() {
+        val uid = "user_kdf2_new"
+        val sourceManager = newManager("test_crypto_kdf2_src", ControllableMasterWrapper())
+        val wrapped = sourceManager.wrapKeyWithPassphrase(uid, "StrongPass#2026")
+        assertNotNull(wrapped)
+
+        val parts = wrapped!!.wrappedKeyB64.split(":")
+        assertEquals(4, parts.size)
+        assertEquals(VaultCryptoManager.WRAPPED_KEY_V2_PREFIX, parts[0])
+        assertEquals(VaultCryptoManager.CURRENT_PBKDF2_ITERATIONS.toString(), parts[1])
+        assertEquals(600_000, parts[1].toInt())
+        assertTrue("Envelope must fit Firestore 2048-char limit", wrapped.wrappedKeyB64.length <= 2048)
+        assertEquals(16, Base64.decode(wrapped.saltB64, Base64.NO_WRAP).size)
+    }
+
+    @Test
+    fun `legacy 120000-iteration backup restores cleanly without automatic migration`() {
+        val uid = "user_legacy_kdf"
+        val sourceManager = newManager("test_crypto_legacy_src", ControllableMasterWrapper())
+        val payload = DecryptedExpensePayload(
+            merchant = "Legacy Store",
+            amountCents = 2500L,
+            note = "Pre-upgrade backup",
+            paymentMethod = "Card"
+        )
+        val ciphertext = sourceManager.encryptExpense(uid, payload)
+        val rawDekHex = sourceManager.exportRecoveryKeyHex(uid)!!
+        val rawDek = ByteArray(rawDekHex.length / 2) { idx ->
+            rawDekHex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+        }
+
+        // Construct genuine legacy 2-part backup using 120,000 PBKDF2-HMAC-SHA256 iterations
+        val passphrase = "legacy-password-123"
+        val salt = ByteArray(16) { (it + 1).toByte() }
+        val iv = ByteArray(12) { (it + 10).toByte() }
+        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val spec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, 120_000, 256)
+        val kek = javax.crypto.spec.SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, kek, javax.crypto.spec.GCMParameterSpec(128, iv))
+        val legacyWrapped = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+            Base64.encodeToString(cipher.doFinal(rawDek), Base64.NO_WRAP)
+        val saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP)
+
+        val targetManager = newManager("test_crypto_legacy_dst", ControllableMasterWrapper())
+        assertFalse(targetManager.restoreKeyFromPassphrase(uid, "wrong", legacyWrapped, saltB64))
+        assertTrue(targetManager.restoreKeyFromPassphrase(uid, passphrase, legacyWrapped, saltB64))
+        assertEquals(payload, targetManager.decryptExpense(uid, ciphertext))
+    }
+
+    @Test
+    fun `versioned kdf2 backup restores using its recorded iteration count and rejects unsupported versions`() {
+        val uid = "user_kdf2_custom"
+        val sourceManager = newManager("test_crypto_kdf2_custom_src", ControllableMasterWrapper())
+        val rawDekHex = sourceManager.exportRecoveryKeyHex(uid)!!
+        val rawDek = ByteArray(rawDekHex.length / 2) { idx ->
+            rawDekHex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte()
+        }
+
+        val passphrase = "custom-iter-password"
+        val customIterations = 250_000
+        val salt = ByteArray(16) { (it + 21).toByte() }
+        val iv = ByteArray(12) { (it + 31).toByte() }
+        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val spec = javax.crypto.spec.PBEKeySpec(passphrase.toCharArray(), salt, customIterations, 256)
+        val kek = javax.crypto.spec.SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, kek, javax.crypto.spec.GCMParameterSpec(128, iv))
+        val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+        val ctB64 = Base64.encodeToString(cipher.doFinal(rawDek), Base64.NO_WRAP)
+        val saltB64 = Base64.encodeToString(salt, Base64.NO_WRAP)
+
+        val customEnvelope = "kdf2:$customIterations:$ivB64:$ctB64"
+        val targetManager = newManager("test_crypto_kdf2_custom_dst", ControllableMasterWrapper())
+        assertTrue(targetManager.restoreKeyFromPassphrase(uid, passphrase, customEnvelope, saltB64))
+        assertEquals(rawDekHex, targetManager.exportRecoveryKeyHex(uid))
+
+        // Unsupported version, malformed metadata, and out-of-range iterations must fail safely
+        assertEquals(
+            RestoreKeyResult.UnsupportedVersion,
+            targetManager.restoreKeyFromPassphraseDetailed(uid, passphrase, "kdf3:600000:$ivB64:$ctB64", saltB64)
+        )
+        assertEquals(
+            RestoreKeyResult.InvalidEnvelope,
+            targetManager.restoreKeyFromPassphraseDetailed(uid, passphrase, "kdf2:100000:$ivB64:$ctB64", saltB64)
+        )
+        assertEquals(
+            RestoreKeyResult.InvalidEnvelope,
+            targetManager.restoreKeyFromPassphraseDetailed(uid, passphrase, "kdf2:119999:$ivB64:$ctB64", saltB64)
+        )
+        assertEquals(
+            RestoreKeyResult.InvalidEnvelope,
+            targetManager.restoreKeyFromPassphraseDetailed(uid, passphrase, "kdf2:2000001:$ivB64:$ctB64", saltB64)
+        )
+        assertEquals(
+            RestoreKeyResult.InvalidEnvelope,
+            targetManager.restoreKeyFromPassphraseDetailed(uid, passphrase, "kdf2:notanumber:$ivB64:$ctB64", saltB64)
+        )
+        assertEquals(
+            RestoreKeyResult.InvalidEnvelope,
+            targetManager.restoreKeyFromPassphraseDetailed(uid, passphrase, "onlyonepart", saltB64)
+        )
+        assertEquals(
+            RestoreKeyResult.InvalidEnvelope,
+            targetManager.restoreKeyFromPassphraseDetailed(uid, passphrase, customEnvelope, "")
+        )
+        assertEquals(
+            RestoreKeyResult.WrongPassphrase,
+            targetManager.restoreKeyFromPassphraseDetailed(uid, "wrong-passphrase", customEnvelope, saltB64)
+        )
+        // Stored backup / existing unlocked DEK remains intact after failed restore calls
+        assertEquals(rawDekHex, targetManager.exportRecoveryKeyHex(uid))
+    }
 }

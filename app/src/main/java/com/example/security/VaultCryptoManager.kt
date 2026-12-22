@@ -8,9 +8,11 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -38,6 +40,17 @@ data class WrappedCloudKey(
 sealed interface VaultKeyStatus {
     data object Ready : VaultKeyStatus
     data class KeyLocked(val reason: String) : VaultKeyStatus
+}
+
+/**
+ * Explicit, non-sensitive result classification for passphrase-based cloud key restoration.
+ */
+sealed interface RestoreKeyResult {
+    data object Success : RestoreKeyResult
+    data object WrongPassphrase : RestoreKeyResult
+    data object UnsupportedVersion : RestoreKeyResult
+    data object InvalidEnvelope : RestoreKeyResult
+    data object Error : RestoreKeyResult
 }
 
 class VaultKeyLockedException(message: String) : IllegalStateException(message)
@@ -120,11 +133,108 @@ class VaultCryptoManager internal constructor(
         private const val GCM_TAG_BITS = 128
         private const val GCM_IV_BYTES = 12
         private const val DEK_BYTES = 32
-        private const val PBKDF2_ITERATIONS = 120_000
+        private const val KDF_SALT_BYTES = 16
+        internal const val LEGACY_PBKDF2_ITERATIONS = 120_000
+        internal const val CURRENT_PBKDF2_ITERATIONS = 600_000
+        internal const val MIN_ALLOWED_PBKDF2_ITERATIONS = 120_000
+        internal const val MAX_ALLOWED_PBKDF2_ITERATIONS = 2_000_000
+        internal const val WRAPPED_KEY_V2_PREFIX = "kdf2"
         private const val PAYLOAD_VERSION_PREFIX = "v1:"
         private const val BINARY_ENVELOPE_VERSION: Byte = 1
         private const val KEY_LOCKED_REASON =
             "Your security key could not be unlocked on this device. Restore access using your backup passphrase or recovery key."
+
+        internal data class ParsedWrappedKeyEnvelope(
+            val kdfVersion: Int,
+            val iterations: Int,
+            val ivB64: String,
+            val encryptedDekB64: String
+        )
+
+        internal sealed interface WrappedKeyParseResult {
+            data class Parsed(val envelope: ParsedWrappedKeyEnvelope) : WrappedKeyParseResult
+            data object UnsupportedVersion : WrappedKeyParseResult
+            data object InvalidEnvelope : WrappedKeyParseResult
+        }
+
+        private fun isVersionedKdfTag(token: String): Boolean {
+            return token.startsWith("kdf") && token.length in 4..6 && token.drop(3).all { it.isDigit() }
+        }
+
+        /**
+         * Parses a passphrase-wrapped cloud key envelope and classifies unsupported versions vs.
+         * malformed metadata without guessing parameters:
+         * - Versioned v2: `kdf2:<iterations>:<base64_iv>:<base64_ciphertext>` (`120_000..2_000_000`)
+         * - Legacy v1: `<base64_iv>:<base64_ciphertext>` (strictly 2 parts, `120_000` iterations)
+         */
+        internal fun parseWrappedKeyEnvelopeDetailed(wrappedKeyB64: String): WrappedKeyParseResult {
+            if (wrappedKeyB64.isBlank()) return WrappedKeyParseResult.InvalidEnvelope
+            val parts = wrappedKeyB64.split(":")
+            return when (parts.size) {
+                2 -> {
+                    val ivB64 = parts[0]
+                    val encryptedB64 = parts[1]
+                    if (ivB64.isBlank() || encryptedB64.isBlank()) {
+                        return WrappedKeyParseResult.InvalidEnvelope
+                    }
+                    if (isVersionedKdfTag(ivB64)) {
+                        return WrappedKeyParseResult.UnsupportedVersion
+                    }
+                    WrappedKeyParseResult.Parsed(
+                        ParsedWrappedKeyEnvelope(
+                            kdfVersion = 1,
+                            iterations = LEGACY_PBKDF2_ITERATIONS,
+                            ivB64 = ivB64,
+                            encryptedDekB64 = encryptedB64
+                        )
+                    )
+                }
+
+                4 -> {
+                    val tag = parts[0]
+                    if (tag != WRAPPED_KEY_V2_PREFIX) {
+                        return if (isVersionedKdfTag(tag)) {
+                            WrappedKeyParseResult.UnsupportedVersion
+                        } else {
+                            WrappedKeyParseResult.InvalidEnvelope
+                        }
+                    }
+                    val iterations = parts[1].toIntOrNull()
+                        ?: return WrappedKeyParseResult.InvalidEnvelope
+                    if (iterations !in MIN_ALLOWED_PBKDF2_ITERATIONS..MAX_ALLOWED_PBKDF2_ITERATIONS) {
+                        return WrappedKeyParseResult.InvalidEnvelope
+                    }
+                    val ivB64 = parts[2]
+                    val encryptedB64 = parts[3]
+                    if (ivB64.isBlank() || encryptedB64.isBlank()) {
+                        return WrappedKeyParseResult.InvalidEnvelope
+                    }
+                    WrappedKeyParseResult.Parsed(
+                        ParsedWrappedKeyEnvelope(
+                            kdfVersion = 2,
+                            iterations = iterations,
+                            ivB64 = ivB64,
+                            encryptedDekB64 = encryptedB64
+                        )
+                    )
+                }
+
+                else -> {
+                    if (parts.isNotEmpty() && isVersionedKdfTag(parts[0]) && parts[0] != WRAPPED_KEY_V2_PREFIX) {
+                        WrappedKeyParseResult.UnsupportedVersion
+                    } else {
+                        WrappedKeyParseResult.InvalidEnvelope
+                    }
+                }
+            }
+        }
+
+        /**
+         * Backward-compatible envelope parser returning null on unsupported or malformed input.
+         */
+        internal fun parseWrappedKeyEnvelope(wrappedKeyB64: String): ParsedWrappedKeyEnvelope? {
+            return (parseWrappedKeyEnvelopeDetailed(wrappedKeyB64) as? WrappedKeyParseResult.Parsed)?.envelope
+        }
     }
 
     private val secureRandom = SecureRandom()
@@ -218,14 +328,16 @@ class VaultCryptoManager internal constructor(
 
     fun wrapKeyWithPassphrase(uid: String, passphrase: String): WrappedCloudKey? {
         val dek = resolveUserDek(uid, allowCreateIfMissing = true) ?: return null
-        val salt = ByteArray(16).also { secureRandom.nextBytes(it) }
-        val kek = derivePassphraseKey(passphrase, salt)
+        val salt = ByteArray(KDF_SALT_BYTES).also { secureRandom.nextBytes(it) }
+        val iterations = CURRENT_PBKDF2_ITERATIONS
+        val kek = derivePassphraseKey(passphrase, salt, iterations)
         return try {
             val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
             val encrypted = cipher.doFinal(dek)
-            val combined = Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+            val combined = "$WRAPPED_KEY_V2_PREFIX:$iterations:" +
+                Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
                 Base64.encodeToString(encrypted, Base64.NO_WRAP)
             WrappedCloudKey(
                 wrappedKeyB64 = combined,
@@ -236,40 +348,89 @@ class VaultCryptoManager internal constructor(
         }
     }
 
+    /**
+     * Restores the user's DEK from a passphrase-wrapped cloud key backup and returns an explicit
+     * [RestoreKeyResult] without exposing internal exception details or modifying stored backups.
+     */
+    fun restoreKeyFromPassphraseDetailed(
+        uid: String,
+        passphrase: String,
+        wrappedKeyB64: String,
+        saltB64: String
+    ): RestoreKeyResult {
+        val envelope = when (val parsed = parseWrappedKeyEnvelopeDetailed(wrappedKeyB64)) {
+            is WrappedKeyParseResult.Parsed -> parsed.envelope
+            WrappedKeyParseResult.UnsupportedVersion -> return RestoreKeyResult.UnsupportedVersion
+            WrappedKeyParseResult.InvalidEnvelope -> return RestoreKeyResult.InvalidEnvelope
+        }
+
+        if (saltB64.isBlank()) return RestoreKeyResult.InvalidEnvelope
+
+        val iv: ByteArray
+        val encrypted: ByteArray
+        val salt: ByteArray
+        try {
+            iv = Base64.decode(envelope.ivB64, Base64.NO_WRAP)
+            encrypted = Base64.decode(envelope.encryptedDekB64, Base64.NO_WRAP)
+            salt = Base64.decode(saltB64, Base64.NO_WRAP)
+        } catch (_: IllegalArgumentException) {
+            return RestoreKeyResult.InvalidEnvelope
+        }
+
+        if (iv.size != GCM_IV_BYTES || salt.isEmpty() || encrypted.isEmpty()) {
+            return RestoreKeyResult.InvalidEnvelope
+        }
+
+        val dek = try {
+            val kek = derivePassphraseKey(passphrase, salt, envelope.iterations)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.doFinal(encrypted)
+        } catch (_: AEADBadTagException) {
+            return RestoreKeyResult.WrongPassphrase
+        } catch (_: GeneralSecurityException) {
+            return RestoreKeyResult.Error
+        } catch (_: Throwable) {
+            return RestoreKeyResult.Error
+        }
+
+        return try {
+            if (dek.size != DEK_BYTES) {
+                return RestoreKeyResult.InvalidEnvelope
+            }
+            saveUserDek(uid, dek)
+            RestoreKeyResult.Success
+        } catch (_: Throwable) {
+            RestoreKeyResult.Error
+        } finally {
+            dek.fill(0)
+        }
+    }
+
+    /**
+     * Backward-compatible boolean wrapper around [restoreKeyFromPassphraseDetailed].
+     */
     fun restoreKeyFromPassphrase(
         uid: String,
         passphrase: String,
         wrappedKeyB64: String,
         saltB64: String
-    ): Boolean {
-        return runCatching {
-            val parts = wrappedKeyB64.split(":")
-            require(parts.size == 2)
-            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-            val encrypted = Base64.decode(parts[1], Base64.NO_WRAP)
-            val salt = Base64.decode(saltB64, Base64.NO_WRAP)
-            val kek = derivePassphraseKey(passphrase, salt)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, kek, GCMParameterSpec(GCM_TAG_BITS, iv))
-            val dek = cipher.doFinal(encrypted)
-            try {
-                require(dek.size == DEK_BYTES)
-                saveUserDek(uid, dek)
-                true
-            } finally {
-                dek.fill(0)
-            }
-        }.getOrDefault(false)
-    }
+    ): Boolean = restoreKeyFromPassphraseDetailed(uid, passphrase, wrappedKeyB64, saltB64) == RestoreKeyResult.Success
 
-    private fun derivePassphraseKey(passphrase: String, salt: ByteArray): SecretKeySpec {
+    private fun derivePassphraseKey(
+        passphrase: String,
+        salt: ByteArray,
+        iterations: Int
+    ): SecretKeySpec {
         val chars = passphrase.toCharArray()
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val spec = PBEKeySpec(chars, salt, PBKDF2_ITERATIONS, 256)
+        val spec = PBEKeySpec(chars, salt, iterations, 256)
+        var encodedKey: ByteArray? = null
         return try {
-            val bytes = factory.generateSecret(spec).encoded
-            SecretKeySpec(bytes, "AES")
+            encodedKey = factory.generateSecret(spec).encoded
+            SecretKeySpec(encodedKey, "AES")
         } finally {
+            encodedKey?.fill(0)
             spec.clearPassword()
             chars.fill('\u0000')
         }

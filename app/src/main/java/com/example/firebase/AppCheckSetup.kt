@@ -3,23 +3,37 @@ package com.example.firebase
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
-import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val APP_CHECK_TAG = "VaultAppCheck"
 private const val DEFAULT_APP_CHECK_TIMEOUT_MS = 5_000L
 private val appCheckConfigured = AtomicBoolean(false)
 private val lastAppCheckReadyRef = AtomicReference<Boolean?>(null)
 private val lastAppCheckFailureReasonRef = AtomicReference<String?>(null)
+
+internal enum class AppCheckProviderKind {
+    DEBUG,
+    PRODUCTION
+}
+
+/**
+ * Pure policy selector ensuring debug App Check can only ever be chosen in debug builds.
+ * Intent-supplied debug tokens are ignored when [isDebugBuild] is false.
+ */
+internal fun resolveAppCheckProviderKind(
+    isDebugBuild: Boolean,
+    intentTokenPresent: Boolean
+): AppCheckProviderKind = if (isDebugBuild) {
+    AppCheckProviderKind.DEBUG
+} else {
+    AppCheckProviderKind.PRODUCTION
+}
 
 data class AppCheckReadiness(
     val available: Boolean,
@@ -44,8 +58,13 @@ fun lastKnownAppCheckAvailability(): Boolean? = lastAppCheckReadyRef.get()
 fun lastKnownAppCheckFailureReason(): String? = lastAppCheckFailureReasonRef.get()
 
 /**
- * Safely initializes Firebase and installs the debug App Check provider in debug builds.
- * Never references legacy reCAPTCHA site keys, never logs tokens, and never crashes if config is pending.
+ * Safely initializes Firebase and delegates App Check provider installation to the build-variant
+ * [AppCheckProviderInstaller]:
+ * - `src/debug`: installs `DebugAppCheckProviderFactory` (supporting optional debug intent token).
+ * - `src/release`: installs only the production provider and ignores any debug intent extras.
+ *
+ * Never logs tokens, initializes App Check at most once per process, and never crashes if
+ * config is pending.
  */
 fun configureAppCheck(context: Context, intent: Intent? = null) {
     val app = runCatching {
@@ -62,38 +81,15 @@ fun configureAppCheck(context: Context, intent: Intent? = null) {
         return
     }
 
-    val intentToken = intent?.getStringExtra("FIREBASE_APPCHECK_DEBUG_TOKEN")
-        ?: intent?.getStringExtra("firebase_app_check_debug_token")
-    val hasIntentToken = !intentToken.isNullOrBlank()
-
-    if (!intentToken.isNullOrBlank()) {
-        val prefsName = "com.google.firebase.appcheck.debug.store.${app.persistenceKey}"
-        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-            .edit()
-            .putString(DEBUG_SECRET_KEY, intentToken.trim())
-            .commit()
+    if (appCheckConfigured.compareAndSet(false, true)) {
+        AppCheckProviderInstaller.install(context, app, appCheck, intent)
     }
+}
 
-    if (appCheckConfigured.compareAndSet(false, true) || hasIntentToken) {
-        if (BuildConfig.DEBUG || hasIntentToken) {
-            appCheck.installAppCheckProviderFactory(DebugAppCheckProviderFactory.getInstance())
-            runCatching {
-                Log.i(
-                    APP_CHECK_TAG,
-                    "Installed DebugAppCheckProviderFactory (debugBuild=${BuildConfig.DEBUG}, intentTokenSupplied=$hasIntentToken)"
-                )
-            }
-        } else {
-            val resId = context.resources.getIdentifier("recaptcha_site_key", "string", context.packageName)
-            val siteKey = if (resId != 0) runCatching { context.getString(resId) }.getOrNull().orEmpty() else ""
-            if (siteKey.isNotBlank()) {
-                appCheck.installAppCheckProviderFactory(RecaptchaAppCheckProviderFactory.getInstance(siteKey))
-                runCatching { Log.i(APP_CHECK_TAG, "Installed RecaptchaAppCheckProviderFactory") }
-            } else {
-                runCatching { Log.w(APP_CHECK_TAG, "recaptcha_site_key resource missing for release build") }
-            }
-        }
-    }
+internal fun isAppCheckConfiguredForTest(): Boolean = appCheckConfigured.get()
+
+internal fun resetAppCheckConfiguredForTest() {
+    appCheckConfigured.set(false)
 }
 
 /**

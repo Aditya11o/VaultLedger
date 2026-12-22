@@ -91,6 +91,7 @@ import androidx.compose.material.icons.filled.Widgets
 import com.example.notifications.VaultPushNotificationManager
 import com.example.security.BiometricCapability
 import com.example.security.TotpManager
+import com.example.security.TotpSecretStatus
 import com.example.splits.UpiPaymentHelper
 import com.example.ui.VaultUiState
 import com.example.ui.animation.SecurityAnimation
@@ -1292,13 +1293,24 @@ private fun TotpEnrollmentDialog(
     onVerifyAndEnable: (String) -> Boolean
 ) {
     val vaultColors = VaultTheme.colors
-    val secret = remember(uid) { totpManager.getOrCreateSecret(uid) }
-    var liveCode by remember { mutableStateOf(totpManager.currentCode(uid)) }
+    val secretStatus = remember(uid) { totpManager.getOrCreateSecretStatus(uid) }
+    val secret = (secretStatus as? TotpSecretStatus.Unlocked)?.base32Secret
+    val lockedError = when (secretStatus) {
+        is TotpSecretStatus.KeyLocked -> secretStatus.reason
+        is TotpSecretStatus.InvalidData -> secretStatus.reason
+        is TotpSecretStatus.Error -> secretStatus.reason
+        TotpSecretStatus.NotProvisioned -> "Unable to initialize Two-Factor key."
+        is TotpSecretStatus.Unlocked -> null
+    }
+    var liveCode by remember(uid, secret) {
+        mutableStateOf(if (secret != null) totpManager.currentCode(uid) else "")
+    }
     var secondsLeft by remember { mutableIntStateOf(totpManager.secondsRemaining()) }
     var inputCode by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(uid) {
+    LaunchedEffect(uid, secret) {
+        if (secret == null) return@LaunchedEffect
         while (true) {
             liveCode = totpManager.currentCode(uid)
             secondsLeft = totpManager.secondsRemaining()
@@ -1347,97 +1359,113 @@ private fun TotpEnrollmentDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = vaultColors.surfaceElevated,
-                    border = BorderStroke(1.dp, vaultColors.borderSubtle),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                if (lockedError != null || secret == null) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "SECRET KEY",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = lockedError ?: "Your existing Two-Factor key could not be unlocked.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(12.dp)
                         )
-                        Text(
-                            text = secret.chunked(4).joinToString(" "),
-                            fontFamily = MonoFontFamily,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        TextButton(onClick = { onCopySecret(secret) }) {
-                            Icon(
-                                imageVector = Icons.Filled.ContentCopy,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Copy Secret", maxLines = 1, softWrap = false)
-                        }
                     }
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = vaultColors.surfaceElevated,
+                        border = BorderStroke(1.dp, vaultColors.borderSubtle),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
+                            Text(
+                                text = "SECRET KEY",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = secret.chunked(4).joinToString(" "),
+                                fontFamily = MonoFontFamily,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(onClick = { onCopySecret(secret) }) {
                                 Icon(
-                                    imageVector = Icons.Filled.Shield,
+                                    imageVector = Icons.Filled.ContentCopy,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
-                                Text(
-                                    text = "Code: ${liveCode.chunked(3).joinToString(" ")}",
-                                    fontFamily = MonoFontFamily,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Copy Secret", maxLines = 1, softWrap = false)
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${secondsLeft}s",
-                                fontFamily = MonoFontFamily,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1,
-                                softWrap = false
-                            )
                         }
-                        LinearProgressIndicator(
-                            progress = { (secondsLeft / 30f).coerceIn(0f, 1f) },
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(CircleShape),
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                            strokeCap = StrokeCap.Round
-                        )
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Shield,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Code: ${liveCode.chunked(3).joinToString(" ")}",
+                                        fontFamily = MonoFontFamily,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "${secondsLeft}s",
+                                    fontFamily = MonoFontFamily,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { (secondsLeft / 30f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape),
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                strokeCap = StrokeCap.Round
+                            )
+                        }
                     }
                 }
                 OutlinedTextField(
@@ -1468,7 +1496,7 @@ private fun TotpEnrollmentDialog(
                         errorMsg = "Code did not match. Please enter the active 6-digit code."
                     }
                 },
-                enabled = inputCode.length == 6,
+                enabled = secret != null && inputCode.length == 6,
                 minHeight = 44.dp,
                 modifier = Modifier.testTag("totp_enroll_confirm_button")
             )

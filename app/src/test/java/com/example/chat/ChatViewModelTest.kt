@@ -598,4 +598,45 @@ class ChatViewModelTest {
         aliceVm.stopSyncForSignOut()
         bobVm.stopSyncForSignOut()
     }
+
+    @Test
+    fun `chat sync stays paused while remote gate is blocked and resumes without offline presence write`() =
+        runTest(testDispatcher) {
+            val backend = InMemoryChatBackend()
+            val splits = InMemorySplitBackend()
+            val protector = FakeVaultProtector()
+            val gateBlocked = MutableStateFlow(true)
+            val clock = { 1_700_000_000_000L }
+
+            val vm = ChatViewModel(
+                uid = "uid_alice",
+                displayName = "Alice",
+                chatRepository = backend,
+                chatCryptoManager = ChatCryptoManager(FakeChatStore(), protector),
+                splitExpenseDataSource = splits,
+                clock = clock,
+                enableBackgroundHeartbeats = false,
+                remoteGateBlockedFlow = gateBlocked
+            )
+            advanceUntilIdle()
+
+            assertTrue(backend.backups.isEmpty())
+            assertTrue(backend.publicProfiles.value.isEmpty())
+            assertFalse(vm.hubState.value.identityReady)
+
+            // Unblock -> initializes identity backup and publishes online profile
+            gateBlocked.value = false
+            advanceUntilIdle()
+
+            assertTrue(vm.hubState.value.identityReady)
+            assertTrue(backend.backups.containsKey("uid_alice"))
+            assertEquals(true, backend.publicProfiles.value["uid_alice"]?.isOnline)
+
+            // Block -> pauses without overwriting profile to offline
+            gateBlocked.value = true
+            advanceUntilIdle()
+
+            assertEquals(true, backend.publicProfiles.value["uid_alice"]?.isOnline)
+            vm.stopSyncForSignOut()
+        }
 }

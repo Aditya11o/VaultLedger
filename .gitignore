@@ -24,4 +24,5 @@ google-services.json
 *.jks
 public/assets/aistudio/google-services*.json
 *-debug.log
+.vscode/
 

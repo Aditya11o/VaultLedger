@@ -11,6 +11,7 @@ import com.example.ai.FirebaseVaultAiService
 import com.example.ai.NaturalLanguageEntryDraft
 import com.example.ai.ReceiptScannerService
 import com.example.ai.VaultAiAdvisor
+import com.example.ai.VaultAiFeatureConfig
 import com.example.data.BudgetAlert
 import com.example.data.BudgetAlertSeverity
 import com.example.data.CashflowSummary
@@ -62,7 +63,9 @@ import com.example.notifications.BudgetAlertNotifier
 import com.example.notifications.NoOpBackgroundReminderScheduler
 import com.example.notifications.WorkManagerSplitReminderScheduler
 import com.example.security.LocalPreferencesStore
+import com.example.security.RestoreKeyResult
 import com.example.security.TotpManager
+import com.example.security.TotpSecretStatus
 import com.example.security.VaultCryptoManager
 import com.example.security.VaultKeyStatus
 import com.example.splits.FirestoreGroupSpaceRepository
@@ -88,8 +91,14 @@ import com.example.version.FirestoreAppConfigRepository
 import com.example.version.NoOpAppConfigDataSource
 import com.example.widget.VaultWidgetSnapshot
 import com.example.widget.WidgetSnapshotStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -203,6 +212,7 @@ data class VaultUiState(
     val isScanningReceipt: Boolean = false,
     val isSubmittingExpense: Boolean = false,
     val isSubmittingLendingEntry: Boolean = false,
+    val isKeyOperationInProgress: Boolean = false,
     val scannedReceiptDraft: ScannedReceiptResult? = null,
     val pendingSensitiveAction: SensitiveAction? = null,
     val pendingSignOutConfirmed: Boolean = false,
@@ -222,12 +232,14 @@ data class VaultUiState(
     val isLoadingAiCoach: Boolean = false,
     val aiCoachReport: AiFinancialCoachReport? = null,
     val aiCoachError: String? = null,
+    val isCloudAiAvailable: Boolean = VaultAiFeatureConfig.IS_CLOUD_AI_AVAILABLE,
     val csvImportPreview: CsvImportPreview? = null,
     val isImportingCsv: Boolean = false,
     val customFxRates: Map<String, BigDecimal> = emptyMap(),
     val widgetShowAmounts: Boolean = true,
     val backupOnboardingChecked: Boolean = false,
     val hasDismissedBackupOnboarding: Boolean = false,
+    val remoteConfigChecked: Boolean = false,
     val appReleaseConfig: AppReleaseConfig? = null,
     val appUpdateStatus: AppUpdateStatus = AppUpdateStatus.UP_TO_DATE,
     val isCheckingForUpdate: Boolean = false,
@@ -246,6 +258,9 @@ data class VaultUiState(
             !e2eeKeyLocked &&
             profile != null &&
             profile.wrappedVaultKey.isNullOrBlank()
+
+    val isBlockedByRemoteGate: Boolean
+        get() = appReleaseConfig != null && appUpdateStatus.blocksBackgroundActivity
 
     val shouldShowOptionalUpdateDialog: Boolean
         get() = !isLoading &&
@@ -304,7 +319,10 @@ class VaultViewModel(
     private val groupSpaceDataSource: GroupSpaceDataSource = NoOpGroupSpaceDataSource,
     private val aiAdvisor: VaultAiAdvisor = FirebaseVaultAiService(),
     private val appConfigDataSource: AppConfigDataSource = NoOpAppConfigDataSource,
-    private val onWidgetSnapshotUpdated: (VaultWidgetSnapshot) -> Unit = {}
+    private val onWidgetSnapshotUpdated: (VaultWidgetSnapshot) -> Unit = {},
+    private val cryptoDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val isCloudAiEnabled: Boolean = VaultAiFeatureConfig.IS_CLOUD_AI_AVAILABLE,
+    private val remoteConfigPrecheckTimeoutMs: Long = DEFAULT_REMOTE_CONFIG_PRECHECK_TIMEOUT_MS
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -312,6 +330,7 @@ class VaultViewModel(
             uid = uid,
             displayName = displayName,
             email = email,
+            isCloudAiAvailable = isCloudAiEnabled,
             syncStatus = VaultSyncStatus(isNetworkAvailable = networkMonitor.isCurrentlyOnline())
         )
     )
@@ -322,6 +341,9 @@ class VaultViewModel(
     private val selectedMonthKeyFlow = MutableStateFlow(LedgerFormatting.currentMonthKey())
     private val keyRevisionFlow = MutableStateFlow(0)
     val keyRevisionState: StateFlow<Int> = keyRevisionFlow.asStateFlow()
+    private val _remoteGateBlockedState = MutableStateFlow(false)
+    val remoteGateBlockedState: StateFlow<Boolean> = _remoteGateBlockedState.asStateFlow()
+    private val keyOperationInProgress = AtomicBoolean(false)
     private val postedAlertIds = mutableSetOf<String>()
     private val postedReminderIds = mutableSetOf<String>()
     private val postedSplitReminderKeys = mutableSetOf<String>()
@@ -331,6 +353,10 @@ class VaultViewModel(
     // Single-generation lifecycle jobs to prevent duplicate listeners across retries/reconnects
     private var bootstrapJob: Job? = null
     private var syncJob: Job? = null
+    private var hasStartedInitialBootstrap = false
+    private var hasReceivedLiveConfig = false
+    private var latestReminderPrefs: Pair<Boolean, Int>? = null
+    private var lastScheduledReminderPrefs: Pair<Boolean, Int>? = null
 
     // Hydration tracking so screens never flash empty state prematurely during cold start
     private var userInitializedOnServer = false
@@ -374,6 +400,7 @@ class VaultViewModel(
         private const val STREAM_SAVINGS_GOALS = "savings_goals"
         private const val STREAM_GROUP_SPACES = "group_spaces"
         private const val STREAM_GROUP_EXPENSES = "group_expenses"
+        private const val DEFAULT_REMOTE_CONFIG_PRECHECK_TIMEOUT_MS = 2_000L
     }
 
     init {
@@ -381,7 +408,7 @@ class VaultViewModel(
         startLocalPreferenceObservers()
         startAppVersionObserver()
         startNetworkMonitor()
-        bootstrap(isManualRetry = false)
+        runInitialRemoteConfigPrecheck()
     }
 
     private fun refreshKeyStatus() {
@@ -427,17 +454,14 @@ class VaultViewModel(
             ) { enabled, hours -> enabled to hours }
                 .distinctUntilChanged()
                 .collectLatest { (enabled, hours) ->
+                    latestReminderPrefs = enabled to hours
                     _uiState.update {
                         it.copy(
                             backgroundRemindersEnabled = enabled,
                             backgroundReminderIntervalHours = hours
                         )
                     }
-                    if (enabled) {
-                        reminderScheduler.schedulePeriodicReminders(hours)
-                    } else {
-                        reminderScheduler.cancelPeriodicReminders()
-                    }
+                    syncReminderScheduleIfAllowed()
                 }
         }
 
@@ -508,17 +532,77 @@ class VaultViewModel(
     private fun startAppVersionObserver() {
         viewModelScope.launch {
             appConfigDataSource.observeAndroidConfig().collectLatest { config ->
-                val status = AppVersionEvaluator.evaluate(
-                    currentVersionCode = com.example.BuildConfig.VERSION_CODE,
-                    config = config
-                )
-                _uiState.update {
-                    it.copy(
-                        appReleaseConfig = config,
-                        appUpdateStatus = status
-                    )
-                }
+                hasReceivedLiveConfig = true
+                applyRemoteConfig(config)
             }
+        }
+    }
+
+    /**
+     * Performs a short, bounded remote-config precheck before starting authenticated vault
+     * bootstrap so MAINTENANCE / FORCE_UPDATE states suppress unnecessary startup sync/writes.
+     * Fails open to UP_TO_DATE on timeout or error so offline/unreachable config never traps users.
+     */
+    private fun runInitialRemoteConfigPrecheck() {
+        viewModelScope.launch {
+            val precheck = withTimeoutOrNull(remoteConfigPrecheckTimeoutMs) {
+                appConfigDataSource.fetchAndroidConfigOnce()
+            }
+            if (!hasReceivedLiveConfig && !_uiState.value.remoteConfigChecked) {
+                val resolvedConfig = if (precheck != null && precheck.isSuccess) {
+                    precheck.getOrNull()
+                } else {
+                    null
+                }
+                applyRemoteConfig(resolvedConfig)
+            }
+        }
+    }
+
+    private fun applyRemoteConfig(config: AppReleaseConfig?) {
+        val status = AppVersionEvaluator.evaluate(
+            currentVersionCode = com.example.BuildConfig.VERSION_CODE,
+            config = config
+        )
+        val wasBlocked = _remoteGateBlockedState.value
+        val nowBlocked = config != null && status.blocksBackgroundActivity
+        _remoteGateBlockedState.value = nowBlocked
+        _uiState.update {
+            it.copy(
+                remoteConfigChecked = true,
+                appReleaseConfig = config,
+                appUpdateStatus = status
+            )
+        }
+
+        if (nowBlocked) {
+            pauseBackgroundActivityForRemoteGate()
+        } else if (wasBlocked || !hasStartedInitialBootstrap) {
+            hasStartedInitialBootstrap = true
+            syncReminderScheduleIfAllowed()
+            bootstrap(isManualRetry = false)
+        }
+    }
+
+    /**
+     * Cancels active coroutine-based Firestore listeners and in-flight bootstrap without clearing
+     * local cached data, discarding Firestore pending offline writes, or cancelling WorkManager
+     * reminder schedules.
+     */
+    private fun pauseBackgroundActivityForRemoteGate() {
+        bootstrapJob?.cancel()
+        syncJob?.cancel()
+    }
+
+    private fun syncReminderScheduleIfAllowed() {
+        if (!_uiState.value.remoteConfigChecked || _remoteGateBlockedState.value) return
+        val prefs = latestReminderPrefs ?: return
+        if (prefs == lastScheduledReminderPrefs) return
+        lastScheduledReminderPrefs = prefs
+        if (prefs.first) {
+            reminderScheduler.schedulePeriodicReminders(prefs.second)
+        } else {
+            reminderScheduler.cancelPeriodicReminders()
         }
     }
 
@@ -541,12 +625,12 @@ class VaultViewModel(
                 _uiState.update {
                     it.copy(
                         isCheckingForUpdate = false,
-                        appReleaseConfig = config,
-                        appUpdateStatus = status,
                         dismissedUpdateVersionCode = if (status == AppUpdateStatus.OPTIONAL_UPDATE) 0 else it.dismissedUpdateVersionCode,
                         statusMessage = statusMsg
                     )
                 }
+                hasReceivedLiveConfig = true
+                applyRemoteConfig(config)
             }.onFailure {
                 _uiState.update {
                     it.copy(
@@ -613,6 +697,7 @@ class VaultViewModel(
      * listeners.
      */
     private fun bootstrap(isManualRetry: Boolean) {
+        if (_remoteGateBlockedState.value) return
         bootstrapJob?.cancel()
         syncJob?.cancel()
 
@@ -1547,6 +1632,7 @@ class VaultViewModel(
     }
 
     private fun recoverIfNeededOnReconnect() {
+        if (!_uiState.value.remoteConfigChecked || _remoteGateBlockedState.value) return
         resumeFirestoreNetwork()
         if (hasRecoverableSyncIssue()) {
             bootstrap(isManualRetry = false)
@@ -1558,6 +1644,7 @@ class VaultViewModel(
      * bootstrap + Firestore streams without clearing currently rendered vault data.
      */
     fun retrySync() {
+        if (_remoteGateBlockedState.value) return
         resumeFirestoreNetwork()
         bootstrap(isManualRetry = true)
     }
@@ -1568,6 +1655,7 @@ class VaultViewModel(
      * PERMISSION_DENIED / UNAUTHENTICATED states.
      */
     fun refreshSessionAndRetrySync() {
+        if (_remoteGateBlockedState.value) return
         viewModelScope.launch {
             _uiState.update { it.copy(statusMessage = "Refreshing sign-in session...", errorMessage = null) }
             val readiness = ensureAuthAndAppCheckReady(
@@ -1700,6 +1788,7 @@ class VaultViewModel(
         alerts: List<BudgetAlert>,
         state: VaultUiState
     ) {
+        if (!isCloudAiEnabled) return
         if (alerts.isEmpty() || state.isLoadingAiCoach || !isNetworkOnline) return
         if (state.expenses.none { it.monthKey == currentMonthKey && !it.decryptionError }) return
         val hasExceeded = alerts.any { it.severity == BudgetAlertSeverity.EXCEEDED }
@@ -1724,7 +1813,7 @@ class VaultViewModel(
     fun selectTab(tab: VaultTab) {
         _uiState.update { it.copy(currentTab = tab) }
         val onlineNow = networkMonitor.isCurrentlyOnline()
-        if (onlineNow && hasRecoverableSyncIssue()) {
+        if (onlineNow && _uiState.value.remoteConfigChecked && !_remoteGateBlockedState.value && hasRecoverableSyncIssue()) {
             resumeFirestoreNetwork()
             bootstrap(isManualRetry = false)
         }
@@ -1764,6 +1853,11 @@ class VaultViewModel(
         viewModelScope.launch {
             prefsStore.setBackgroundRemindersEnabled(enabled)
             val hours = _uiState.value.backgroundReminderIntervalHours
+            latestReminderPrefs = enabled to hours
+            if (_remoteGateBlockedState.value || !_uiState.value.remoteConfigChecked) {
+                return@launch
+            }
+            lastScheduledReminderPrefs = enabled to hours
             if (enabled) {
                 reminderScheduler.schedulePeriodicReminders(hours)
                 _uiState.update {
@@ -1782,7 +1876,13 @@ class VaultViewModel(
         val safeHours = LocalPreferencesStore.normalizeReminderIntervalHours(hours)
         viewModelScope.launch {
             prefsStore.setBackgroundReminderIntervalHours(safeHours)
-            if (_uiState.value.backgroundRemindersEnabled) {
+            val enabled = _uiState.value.backgroundRemindersEnabled
+            latestReminderPrefs = enabled to safeHours
+            if (_remoteGateBlockedState.value || !_uiState.value.remoteConfigChecked) {
+                return@launch
+            }
+            if (enabled) {
+                lastScheduledReminderPrefs = enabled to safeHours
                 reminderScheduler.schedulePeriodicReminders(safeHours)
             }
             _uiState.update {
@@ -1792,6 +1892,7 @@ class VaultViewModel(
     }
 
     fun checkDueRemindersNow() {
+        if (_remoteGateBlockedState.value || !_uiState.value.remoteConfigChecked) return
         reminderScheduler.triggerImmediateCheck()
         _uiState.update {
             it.copy(statusMessage = "Checking unpaid split reminders in background...")
@@ -1843,7 +1944,7 @@ class VaultViewModel(
             isNetworkOnline = onlineNow
             publishSyncStatus()
         }
-        if (onlineNow) {
+        if (onlineNow && _uiState.value.remoteConfigChecked && !_remoteGateBlockedState.value) {
             resumeFirestoreNetwork()
             if (hasRecoverableSyncIssue()) {
                 bootstrap(isManualRetry = false)
@@ -2605,6 +2706,17 @@ class VaultViewModel(
 
     fun enableTwoFactorWithCode(verificationCode: String): Boolean {
         val current = _uiState.value.profile ?: return false
+        val status = totpManager.getSecretStatus(uid)
+        if (status !is TotpSecretStatus.Unlocked) {
+            val message = when (status) {
+                is TotpSecretStatus.KeyLocked -> status.reason
+                is TotpSecretStatus.InvalidData -> status.reason
+                is TotpSecretStatus.Error -> status.reason
+                TotpSecretStatus.NotProvisioned -> "Two-Factor key is not initialized yet. Re-open enrollment to continue."
+            }
+            _uiState.update { it.copy(errorMessage = message) }
+            return false
+        }
         if (!totpManager.verifyCode(uid, verificationCode)) {
             _uiState.update {
                 it.copy(errorMessage = "Invalid 6-digit verification code. Check your authenticator clock.")
@@ -2631,27 +2743,44 @@ class VaultViewModel(
             _uiState.update { it.copy(errorMessage = "Passphrase must be at least 8 characters.") }
             return
         }
+        if (!keyOperationInProgress.compareAndSet(false, true)) return
+        _uiState.update { it.copy(isKeyOperationInProgress = true) }
         viewModelScope.launch {
-            val wrapped = cryptoManager.wrapKeyWithPassphrase(uid, passphrase)
-            if (wrapped == null) {
-                refreshKeyStatus()
-                _uiState.update {
-                    it.copy(
-                        errorMessage = "Security key is locked. Restore your key before creating a new backup."
-                    )
+            try {
+                val (wrapped, fingerprint) = withContext(cryptoDispatcher) {
+                    val w = cryptoManager.wrapKeyWithPassphrase(uid, passphrase)
+                    val fp = if (w != null) cryptoManager.getKeyFingerprint(uid) else ""
+                    w to fp
                 }
-                return@launch
-            }
-            repository.updateUserProfile(
-                current.copy(
-                    wrappedVaultKey = wrapped.wrappedKeyB64,
-                    vaultKeySalt = wrapped.saltB64,
-                    e2eeKeyFingerprint = cryptoManager.getKeyFingerprint(uid).ifBlank { current.e2eeKeyFingerprint }
-                )
-            ).onSuccess {
-                _uiState.update { it.copy(statusMessage = "Backup saved securely") }
-            }.onFailure { err ->
-                _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+                if (wrapped == null) {
+                    refreshKeyStatus()
+                    _uiState.update {
+                        it.copy(
+                            errorMessage = "Security key is locked. Restore your key before creating a new backup."
+                        )
+                    }
+                    return@launch
+                }
+                repository.updateUserProfile(
+                    current.copy(
+                        wrappedVaultKey = wrapped.wrappedKeyB64,
+                        vaultKeySalt = wrapped.saltB64,
+                        e2eeKeyFingerprint = fingerprint.ifBlank { current.e2eeKeyFingerprint }
+                    )
+                ).onSuccess {
+                    _uiState.update { it.copy(statusMessage = "Backup saved securely") }
+                }.onFailure { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage) }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _uiState.update {
+                    it.copy(errorMessage = "Unable to create backup. Please try again.")
+                }
+            } finally {
+                keyOperationInProgress.set(false)
+                _uiState.update { it.copy(isKeyOperationInProgress = false) }
             }
         }
     }
@@ -2666,19 +2795,66 @@ class VaultViewModel(
             }
             return
         }
-        val ok = cryptoManager.restoreKeyFromPassphrase(uid, passphrase, wrapped, salt)
-        if (ok) {
-            keyRevisionFlow.update { it + 1 }
-            if (paginatedOlderExpenses.isNotEmpty()) {
-                paginatedOlderExpenses = repository.redecryptCachedPaginatedExpenses(uid)
-                publishMergedExpenses()
+        if (!keyOperationInProgress.compareAndSet(false, true)) return
+        _uiState.update { it.copy(isKeyOperationInProgress = true) }
+        viewModelScope.launch {
+            try {
+                val result = withContext(cryptoDispatcher) {
+                    cryptoManager.restoreKeyFromPassphraseDetailed(uid, passphrase, wrapped, salt)
+                }
+                when (result) {
+                    RestoreKeyResult.Success -> {
+                        keyRevisionFlow.update { it + 1 }
+                        if (paginatedOlderExpenses.isNotEmpty()) {
+                            paginatedOlderExpenses = withContext(cryptoDispatcher) {
+                                repository.redecryptCachedPaginatedExpenses(uid)
+                            }
+                            publishMergedExpenses()
+                        }
+                        refreshKeyStatus()
+                        _uiState.update {
+                            it.copy(statusMessage = "Security key restored! Your records are unlocked.")
+                        }
+                    }
+
+                    RestoreKeyResult.WrongPassphrase -> {
+                        _uiState.update {
+                            it.copy(errorMessage = "Incorrect passphrase. Please try again.")
+                        }
+                    }
+
+                    RestoreKeyResult.UnsupportedVersion -> {
+                        _uiState.update {
+                            it.copy(
+                                errorMessage = "This backup uses an unsupported format version. Please update VaultLedger or use your recovery key."
+                            )
+                        }
+                    }
+
+                    RestoreKeyResult.InvalidEnvelope -> {
+                        _uiState.update {
+                            it.copy(
+                                errorMessage = "Your cloud backup appears corrupted or invalid. Your existing backup was not modified."
+                            )
+                        }
+                    }
+
+                    RestoreKeyResult.Error -> {
+                        _uiState.update {
+                            it.copy(errorMessage = "Unable to restore security key. Please try again.")
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _uiState.update {
+                    it.copy(errorMessage = "Unable to restore security key. Please try again.")
+                }
+            } finally {
+                keyOperationInProgress.set(false)
+                _uiState.update { it.copy(isKeyOperationInProgress = false) }
             }
-            refreshKeyStatus()
-            _uiState.update {
-                it.copy(statusMessage = "Security key restored! Your records are unlocked.")
-            }
-        } else {
-            _uiState.update { it.copy(errorMessage = "Incorrect passphrase. Please try again.") }
         }
     }
 
@@ -2715,6 +2891,17 @@ class VaultViewModel(
 
     fun verifyAndExecuteSensitiveAction(totpCode: String): Boolean {
         val action = _uiState.value.pendingSensitiveAction ?: return false
+        val status = totpManager.getSecretStatus(uid)
+        if (status !is TotpSecretStatus.Unlocked) {
+            val message = when (status) {
+                is TotpSecretStatus.KeyLocked -> status.reason
+                is TotpSecretStatus.InvalidData -> status.reason
+                is TotpSecretStatus.Error -> status.reason
+                TotpSecretStatus.NotProvisioned -> "Two-Factor authenticator secret is missing on this device."
+            }
+            _uiState.update { it.copy(errorMessage = message) }
+            return false
+        }
         if (!totpManager.verifyCode(uid, totpCode)) {
             _uiState.update { it.copy(errorMessage = "Verification code did not match. Try again.") }
             return false
@@ -3121,6 +3308,16 @@ class VaultViewModel(
     }
 
     fun parseNaturalLanguageEntry(rawText: String) {
+        if (!isCloudAiEnabled) {
+            _uiState.update {
+                it.copy(
+                    isParsingNlEntry = false,
+                    nlEntryDraft = null,
+                    nlEntryError = VaultAiFeatureConfig.TEMPORARILY_UNAVAILABLE_MESSAGE
+                )
+            }
+            return
+        }
         val state = _uiState.value
         if (state.isParsingNlEntry) return
         val currency = state.profile?.currencyCode ?: "USD"
@@ -3137,7 +3334,10 @@ class VaultViewModel(
                 _uiState.update {
                     it.copy(
                         isParsingNlEntry = false,
-                        nlEntryError = err.localizedMessage ?: "Unable to parse entry with AI."
+                        nlEntryError = VaultAiFeatureConfig.sanitizeCloudAiError(
+                            err.localizedMessage,
+                            "Unable to parse entry with AI."
+                        )
                     )
                 }
             }
@@ -3211,6 +3411,16 @@ class VaultViewModel(
     }
 
     fun analyzeFinancesWithAi(isAutomatic: Boolean = false) {
+        if (!isCloudAiEnabled) {
+            _uiState.update {
+                it.copy(
+                    isLoadingAiCoach = false,
+                    aiCoachError = if (isAutomatic) null
+                    else VaultAiFeatureConfig.TEMPORARILY_UNAVAILABLE_MESSAGE
+                )
+            }
+            return
+        }
         val state = _uiState.value
         if (state.isLoadingAiCoach) return
         val currency = state.profile?.currencyCode ?: "USD"
@@ -3245,7 +3455,10 @@ class VaultViewModel(
                         it.copy(
                             isLoadingAiCoach = false,
                             aiCoachError = if (isAutomatic) null
-                            else err.localizedMessage ?: "Unable to fetch AI financial insights right now."
+                            else VaultAiFeatureConfig.sanitizeCloudAiError(
+                                err.localizedMessage,
+                                "Unable to fetch AI financial insights right now."
+                            )
                         )
                     }
                 }

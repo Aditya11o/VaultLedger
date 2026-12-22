@@ -46,6 +46,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiFinancialCoachReport
 import com.example.ai.NaturalLanguageEntryDraft
+import com.example.ai.VaultAiFeatureConfig
 import com.example.data.CsvImportPreview
 import com.example.data.CurrencyConverter
 import com.example.data.FinancialAccount
@@ -65,7 +66,8 @@ fun NaturalLanguageQuickEntryCard(
     onParseText: (String) -> Unit,
     onConfirmDraft: (NaturalLanguageEntryDraft) -> Unit,
     onDismissDraft: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isAiAvailable: Boolean = VaultAiFeatureConfig.IS_CLOUD_AI_AVAILABLE
 ) {
     var inputText by remember { mutableStateOf("") }
 
@@ -73,7 +75,11 @@ fun NaturalLanguageQuickEntryCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("ai_nl_quick_entry_card"),
-        accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        accentBorder = if (isAiAvailable) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+        } else {
+            VaultTheme.colors.borderSubtle
+        }
     ) {
         Column(
             modifier = Modifier.padding(VaultSpacing.CardPadding),
@@ -86,17 +92,43 @@ fun NaturalLanguageQuickEntryCard(
                 Icon(
                     imageVector = Icons.Filled.AutoAwesome,
                     contentDescription = "AI Quick Entry",
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = if (isAiAvailable) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.size(18.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "AI Smart Entry",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (!isAiAvailable) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = "Temporarily Unavailable",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
-                        text = "AI Smart Entry",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Type naturally — e.g. \"Spent 450 on Swiggy via UPI\" or \"Received 1200 freelance\"",
+                        text = if (isAiAvailable) {
+                            "Type naturally — e.g. \"Spent 450 on Swiggy via UPI\" or \"Received 1200 freelance\""
+                        } else {
+                            VaultAiFeatureConfig.TEMPORARILY_UNAVAILABLE_MESSAGE
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -110,8 +142,11 @@ fun NaturalLanguageQuickEntryCard(
             ) {
                 OutlinedTextField(
                     value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = { Text("Spent ₹350 on Uber...") },
+                    onValueChange = { if (isAiAvailable) inputText = it },
+                    enabled = isAiAvailable,
+                    placeholder = {
+                        Text(if (isAiAvailable) "Spent ₹350 on Uber..." else "Temporarily unavailable")
+                    },
                     singleLine = true,
                     shape = VaultInputShape,
                     colors = vaultTextFieldColors(),
@@ -121,15 +156,15 @@ fun NaturalLanguageQuickEntryCard(
                 )
                 Button(
                     onClick = {
-                        if (inputText.isNotBlank() && !isParsing) {
+                        if (isAiAvailable && inputText.isNotBlank() && !isParsing) {
                             onParseText(inputText)
                         }
                     },
-                    enabled = inputText.isNotBlank() && !isParsing,
+                    enabled = isAiAvailable && inputText.isNotBlank() && !isParsing,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.testTag("ai_nl_parse_button")
                 ) {
-                    if (isParsing) {
+                    if (isParsing && isAiAvailable) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
@@ -141,7 +176,7 @@ fun NaturalLanguageQuickEntryCard(
                 }
             }
 
-            if (!errorMessage.isNullOrBlank()) {
+            if (isAiAvailable && !errorMessage.isNullOrBlank()) {
                 Text(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodySmall,
@@ -230,13 +265,18 @@ fun AiFinancialCoachCard(
     isLoading: Boolean,
     errorMessage: String?,
     onAnalyze: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isAiAvailable: Boolean = VaultAiFeatureConfig.IS_CLOUD_AI_AVAILABLE
 ) {
     VaultCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("ai_financial_coach_card"),
-        accentBorder = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+        accentBorder = if (isAiAvailable) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+        } else {
+            VaultTheme.colors.borderSubtle
+        },
         elevated = true
     ) {
         Column(
@@ -256,7 +296,11 @@ fun AiFinancialCoachCard(
                     Icon(
                         imageVector = Icons.Filled.AutoAwesome,
                         contentDescription = "AI Financial Coach",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (isAiAvailable) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.size(20.dp)
                     )
                     Column {
@@ -266,19 +310,27 @@ fun AiFinancialCoachCard(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Cashflow insights & anomaly detection",
+                            text = if (isAiAvailable) {
+                                "Cashflow insights & anomaly detection"
+                            } else {
+                                "Temporarily Unavailable"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
                 OutlinedButton(
-                    onClick = onAnalyze,
-                    enabled = !isLoading,
+                    onClick = {
+                        if (isAiAvailable && !isLoading) {
+                            onAnalyze()
+                        }
+                    },
+                    enabled = isAiAvailable && !isLoading,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.testTag("ai_coach_analyze_button")
                 ) {
-                    if (isLoading) {
+                    if (isLoading && isAiAvailable) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     } else {
                         Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -288,7 +340,20 @@ fun AiFinancialCoachCard(
                 }
             }
 
-            if (!errorMessage.isNullOrBlank()) {
+            if (!isAiAvailable) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = VaultAiFeatureConfig.TEMPORARILY_UNAVAILABLE_MESSAGE,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            } else if (!errorMessage.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
@@ -303,7 +368,7 @@ fun AiFinancialCoachCard(
                 }
             }
 
-            if (report == null && !isLoading) {
+            if (isAiAvailable && report == null && !isLoading) {
                 Text(
                     text = "Tap Analyze to get a personalized financial health score, spending anomaly alerts, and concrete monthly savings tips based on your live cashflow.",
                     style = MaterialTheme.typography.bodySmall,

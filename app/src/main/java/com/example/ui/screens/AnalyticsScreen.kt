@@ -284,7 +284,8 @@ fun AnalyticsScreen(
                 isLoading = state.isLoadingAiCoach,
                 report = state.aiCoachReport,
                 errorMessage = state.aiCoachError,
-                onAnalyze = onAnalyzeWithAi
+                onAnalyze = onAnalyzeWithAi,
+                isAiAvailable = state.isCloudAiAvailable
             )
         }
 

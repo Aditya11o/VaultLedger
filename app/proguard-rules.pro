@@ -1,21 +1,30 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
+# VaultLedger Release R8 / ProGuard Rules
 #
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Most dependencies (Firebase Auth/Firestore/Storage/AppCheck/AI, WorkManager,
+# CredentialManager, ML Kit OCR, Biometric, DataStore, Coil, Lottie, Compose)
+# ship their own consumer ProGuard rules merged automatically by AGP.
+# Only minimal, evidence-based project rules are declared here.
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve line numbers for de-obfuscated stack traces via R8 mapping.txt
+# while stripping original source file names.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# WorkManager reflectively instantiates CoroutineWorker subclasses by (Context, WorkerParameters).
+-keep class com.example.notifications.SplitReminderWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Android framework instantiates manifest-declared AppWidgetProvider by class name.
+-keep class com.example.widget.VaultSummaryWidgetProvider {
+    public <init>();
+}
+
+# Preserve runtime annotation metadata used by Android/Firebase/Compose libraries.
+-keepattributes *Annotation*
+
+# Room 2.6.1 consumer rules omit <init>() under R8 Full Mode (AGP 9.1.1).
+# Preserve the reflective no-arg constructor required by WorkManager's WorkDatabase_Impl.
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
